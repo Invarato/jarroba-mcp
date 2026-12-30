@@ -204,8 +204,12 @@ export const scpNivelesAws: Etapa<MundoAws> = (peticion, mundo) => {
     }
     for (const nivelId of caminoOrganizativo(mundo, peticion.ambitoId)) {
         const declaraciones = mundo.scps.get(nivelId) ?? FULL_AWS_ACCESS;
-        const permite = declaraciones.some(d => d.efecto === "permitir" && coincideAlgunPatron(peticion.accion, d.acciones));
-        if (!permite) {
+        const a = buscarAllow(declaraciones, peticion);
+        if (a && "indeterminado" in a)
+            return pasoIndeterminado("aws.scpNiveles", peticion, `scp:${nivelId}`, a.indeterminado);
+        if (a && "descartado" in a)
+            return pasoFinal("aws.scpNiveles", "deniega", "aws.allowFueraPorCondicion", datosCondicion(`scp:${nivelId}`, a.descartado, a.r));
+        if (!a) {
             return pasoFinal("aws.scpNiveles", "deniega", "aws.scpSinAllowEnNivel", { nivel: nivelId });
         }
     }

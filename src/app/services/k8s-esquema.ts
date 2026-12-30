@@ -1,4 +1,4 @@
-import * as jsYaml from "js-yaml";
+import { leerYamlK8s } from "./k8s-yaml";
 type Esq = Record<string, any>;
 export interface EsquemaVersion {
     version: string;
@@ -129,7 +129,7 @@ function documentos(texto: string): Record<string, any>[] {
             continue;
         let docs: unknown[] = [];
         try {
-            docs = jsYaml.loadAll(trozo);
+            docs = leerYamlK8s(trozo);
         }
         catch {
             continue;

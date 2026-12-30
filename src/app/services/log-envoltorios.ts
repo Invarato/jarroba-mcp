@@ -1,11 +1,12 @@
 import type { LogLevel } from "./log-parse.service";
-export type Envoltorio = "docker" | "cri" | "journald" | "otlp" | "cloudtrail";
+export type Envoltorio = "docker" | "cri" | "journald" | "otlp" | "cloudtrail" | "compose" | "kubectl" | "stern" | "logcat";
 export interface MetaLinea {
     ts?: number;
     tsText?: string;
     level?: LogLevel;
     levelText?: string;
     fields?: Record<string, string>;
+    manda?: true;
 }
 export interface Desenvuelto {
     envoltorio: Envoltorio;
@@ -13,9 +14,76 @@ export interface Desenvuelto {
     ini: number[];
     fin: number[];
     meta: (MetaLinea | undefined)[];
+    origen?: string[];
+    inicio?: boolean[];
     unidos: number;
 }
 const CRI = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})) (stdout|stderr) ([PF])(?::\S*)?(?: (.*))?$/;
+const COMPOSE = /^([A-Za-z][\w.-]*) *\| ?(.*)$/;
+const KUBECTL = /^\[pod\/([^/\]\s]+)\/([^\]\s]+)\] ?(.*)$/;
+const STERN = /^([a-z0-9][a-z0-9.-]*-(?:[bcdfghjklmnpqrstvwxz2456789]{5}|\d+)) ([a-z0-9][a-z0-9-]*) (.*)$/;
+const LOGCAT_HORA = String.raw `((?:\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3,9}(?: [+-]\d{4})?)`;
+const LOGCAT_THREADTIME = new RegExp(`^${LOGCAT_HORA} +(?:[\\w.-]+ +)?(\\d+) +(\\d+) ([VDIWEFA]) (.{0,120}?) {0,60}: (.*)$`);
+const LOGCAT_BRIEF = new RegExp(`^(?:${LOGCAT_HORA} )?([VDIWEFA])/(.{0,120}?) {0,60}\\((?: *[\\w.-]+:)? *(\\d+)\\): (.*)$`);
+const LOGCAT_STUDIO = new RegExp(`^${LOGCAT_HORA} +(\\d+)-(\\d+) {1,60}(\\S.{0,120}?) {1,60}(\\S{1,200}) {1,60}([VDIWEFA])  (.*)$`);
+const NIVEL_LOGCAT: Record<string, LogLevel> = { V: "trace", D: "debug", I: "info", W: "warn", E: "error", F: "fatal", A: "fatal" };
+interface LineaLogcat {
+    hora: string;
+    nivel: string;
+    tag: string;
+    pid: string;
+    tid?: string;
+    paquete?: string;
+    texto: string;
+}
+function lineaLogcat(l: string): LineaLogcat | null {
+    let m = LOGCAT_STUDIO.exec(l);
+    if (m)
+        return { hora: m[1], pid: m[2], tid: m[3], tag: m[4], paquete: m[5], nivel: m[6], texto: m[7] };
+    m = LOGCAT_THREADTIME.exec(l);
+    if (m)
+        return { hora: m[1], pid: m[2], tid: m[3], nivel: m[4], tag: m[5], texto: m[6] };
+    m = LOGCAT_BRIEF.exec(l);
+    return m && { hora: m[1] ?? "", nivel: m[2], tag: m[3], pid: m[4], texto: m[5] };
+}
+function fechaLogcat(s: string): number | undefined {
+    const m = /^(?:(\d{4})-)?(\d{2})-(\d{2}) (\d{2}:\d{2}:\d{2}\.\d{3})\d*(?: ([+-]\d{2})(\d{2}))?$/.exec(s);
+    if (!m)
+        return undefined;
+    const ahora = Date.now();
+    const de = (anio: number) => Date.parse(`${anio}-${m[2]}-${m[3]}T${m[4]}${m[5] ? `${m[5]}:${m[6]}` : "Z"}`);
+    let t = de(m[1] ? Number(m[1]) : new Date(ahora).getUTCFullYear());
+    if (!m[1] && t > ahora + 2 * 86400000)
+        t = de(new Date(ahora).getUTCFullYear() - 1);
+    return Number.isNaN(t) ? undefined : t;
+}
+const SIGUE_EN_LOGCAT = /^(?:\s+\S|Caused by: |(?:[\w$]+\.)+[\w$]*(?:Exception|Error|Throwable)\b)/;
+const NIVEL_SUELTO = /^(trace|debug|info|notice|warn|warning|error|err|fatal|critical)$/i;
+function trasPrefijo(l: string, env: Envoltorio): {
+    origen: string;
+    texto: string;
+    fields: Record<string, string>;
+} | null {
+    const m = (env === "compose" ? COMPOSE : env === "kubectl" ? KUBECTL : STERN).exec(l);
+    if (!m)
+        return null;
+    return env === "compose"
+        ? { origen: m[1], texto: m[2], fields: { container: m[1] } }
+        : { origen: `${m[1]}/${m[2]}`, texto: m[3], fields: { pod: m[1], container: m[2] } };
+}
+function esCompose(muestra: string[], umbral: number): boolean {
+    const nombres = new Set<string>(), columnas = new Set<number>();
+    let n = 0;
+    for (const l of muestra) {
+        const m = COMPOSE.exec(l);
+        if (!m || NIVEL_SUELTO.test(m[1]))
+            continue;
+        n++;
+        nombres.add(m[1]);
+        columnas.add(l.indexOf("|"));
+    }
+    return n >= umbral && ([...nombres].some(x => /[-_]\d+$/.test(x)) || (nombres.size > 1 && columnas.size === 1));
+}
 function rfc3339(s: string): number | undefined {
     const t = Date.parse(s.replace(/(\.\d{3})\d+/, "$1"));
     return Number.isNaN(t) ? undefined : t;
@@ -52,10 +120,23 @@ export function detectarEnvoltorio(lines: string[]): Envoltorio | null {
     if (esCloudTrail(doc))
         return "cloudtrail";
     const umbral = Math.max(1, Math.ceil(muestra.length * 0.8));
+    let kubectl = 0, stern = 0, logcat = 0;
     let docker = 0, cri = 0, journald = 0, otlp = 0, ct = 0;
     for (const l of muestra) {
         if (CRI.test(l)) {
             cri++;
+            continue;
+        }
+        if (KUBECTL.test(l)) {
+            kubectl++;
+            continue;
+        }
+        if (STERN.test(l)) {
+            stern++;
+            continue;
+        }
+        if (lineaLogcat(l) || l.startsWith("--------- beginning of ")) {
+            logcat++;
             continue;
         }
         const o = objeto(l);
@@ -80,6 +161,14 @@ export function detectarEnvoltorio(lines: string[]): Envoltorio | null {
         return "otlp";
     if (ct >= umbral)
         return "cloudtrail";
+    if (kubectl >= umbral)
+        return "kubectl";
+    if (stern >= umbral)
+        return "stern";
+    if (logcat >= umbral)
+        return "logcat";
+    if (esCompose(muestra, umbral))
+        return "compose";
     return null;
 }
 export function desenvolver(lines: string[], env: Envoltorio): Desenvuelto {
@@ -88,6 +177,34 @@ export function desenvolver(lines: string[], env: Envoltorio): Desenvuelto {
         const partes = texto.replace(/\r?\n$/, "").split(/\r?\n/);
         partes.forEach((p, k) => { d.lineas.push(p); d.ini.push(ini); d.fin.push(fin); d.meta.push(k === 0 ? meta : undefined); });
     };
+    if (env === "compose" || env === "kubectl" || env === "stern") {
+        const origen: string[] = d.origen = [];
+        lines.forEach((l, i) => {
+            const r = trasPrefijo(l, env);
+            emitir(r?.texto ?? l, i, i, r ? { fields: r.fields } : undefined);
+            origen.push(r?.origen ?? origen[i - 1] ?? "");
+        });
+        return d;
+    }
+    if (env === "logcat") {
+        const inicio: boolean[] = d.inicio = [];
+        let antes: LineaLogcat | null = null;
+        lines.forEach((l, i) => {
+            const r = lineaLogcat(l);
+            const mismo = !!r && !!antes && (["hora", "nivel", "tag", "pid", "tid"] as const).every(k => r[k] === antes![k]);
+            inicio.push(!(mismo && (SIGUE_EN_LOGCAT.test(r.texto) || r.tag === "AndroidRuntime" && !r.texto.startsWith("FATAL EXCEPTION"))));
+            emitir(r?.texto ?? l, i, i, r ? {
+                ts: fechaLogcat(r.hora),
+                tsText: r.hora,
+                level: NIVEL_LOGCAT[r.nivel],
+                levelText: r.nivel,
+                manda: true,
+                fields: { tag: r.tag, pid: r.pid, ...(r.tid ? { tid: r.tid } : {}), ...(r.paquete ? { package: r.paquete } : {}) },
+            } : undefined);
+            antes = r;
+        });
+        return d;
+    }
     if (env === "docker" || env === "cri") {
         let trozo = "", desde = -1, meta: MetaLinea | undefined;
         const cerrar = (hasta: number) => { emitir(trozo, desde, hasta, meta); trozo = ""; desde = -1; meta = undefined; };

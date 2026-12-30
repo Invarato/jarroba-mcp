@@ -15,6 +15,9 @@ const CODIGO: Record<CodigoAviso, string> = {
     muestreado: "sampled",
     "alta-cardinalidad": "high-cardinality",
     "pocas-filas": "few-rows",
+    grupos: "groups",
+    "orden-temporal": "time-order",
+    "pocas-clases": "few-classes",
 };
 const AVISO: {
     [K in CodigoAviso]: (a: AvisoTriaje) => string;
@@ -27,6 +30,9 @@ const AVISO: {
     muestreado: (a) => `Large file: a random sample of ${a.valor} rows (seeded) was used, so the answer stays fast.`,
     "alta-cardinalidad": (a) => `"${a.columna}" is categorical with ${a.valor} values: one-hot encoding spreads it thin; consider grouping rare values.`,
     "pocas-filas": (a) => `Only ${a.valor} rows for the columns used (less than 10 per column): scores vary a lot between folds; trust the std.`,
+    grupos: (a) => `Several rows belong to the same entity (${a.valor} groups, by "${a.columna}"): validated by groups, so all the rows of one entity are either in training or in test. Split at random, a model scores well just by memorising them.`,
+    "orden-temporal": (a) => `Rows are ordered in time by "${a.columna}": validated in time order (train on the past, test on what comes next). Split at random, a model would be predicting the past from the future.`,
+    "pocas-clases": (a) => `"${a.columna}" has only ${a.valor} integer values: if they are classes (0/1/2) and not a quantity, this regression is not the right task — multiclass classification is not supported here. Compare one class against the rest instead.`,
 };
 const pct = (x?: number) => (x === undefined ? "?" : `${Math.round(x * 1000) / 10} %`);
 const MODELO: Record<ClaveModelo, string> = {
@@ -55,10 +61,12 @@ export function triajeMl(e: EntradaTriaje) {
         ...(fuga ? [`Suspected leak in "${fuga.columna}": fix that before believing any score below.`] : []),
         rec.bateALaBase
             ? `${nombre(rec.clave)} beats the baseline by ${rec.margen} ${metrica} — more than the fold-to-fold noise (std ${mejor.desv}).${empate ? ` ${nombre(empate.clave)} has a slightly higher mean (${empate.media} vs ${mejor.media}), but their mean ± std ranges overlap: in practice they tie, so the simpler model is recommended.` : ""}`
-            : `No model beats the baseline by more than the noise between folds (best margin ${rec.margen} ${metrica}): with these columns, predicting the ${r.tarea === "clasificacion" ? "majority class" : "mean"} is as good. Look for better features before a better model.`,
+            : `${r.validacion.tipo === "temporal" && metrica === "r2" && r.modelos.every((m) => m.media <= 0) ? "No model predicts the later stretches of time (every R\u00B2 is 0 or below)" : `No model beats the baseline by more than the noise between folds (best margin ${rec.margen} ${metrica})`}: with these columns, predicting the ${r.tarea === "clasificacion" ? "majority class" : "mean"} is as good. Look for better features before a better model.`,
     ].join(" ");
     return {
         task: r.tarea === "clasificacion" ? "binary classification" : "regression",
+        validation: { grupos: "by groups", temporal: "time order", azar: "random folds" }[r.validacion.tipo],
+        ...(r.validacion.columna ? { validationColumn: r.validacion.columna } : {}),
         target: r.objetivo,
         targetChosenBy: r.objetivoElegidoPor === "pedido" ? "given" : "last column",
         rows: r.filas,
@@ -69,8 +77,8 @@ export function triajeMl(e: EntradaTriaje) {
         recommended: { model: nombre(rec.clave), beatsBaseline: rec.bateALaBase, margin: rec.margen, ...(empate ? { tiesWith: nombre(empate.clave) } : {}) },
         verdict: veredicto,
         notes: [
-            `Scores are ${r.modelos[0].pliegues}-fold cross-validation means (folds fixed by the seed: same input and seed, same answer). Gap filling and one-hot encoding are fitted inside each training fold.`,
-            metrica === "r2" ? "Regression: R\u00B2 (1 = perfect, 0 = no better than the mean) ranks the models; MAE (lower is better, in the target's units) is the secondary." : "Higher is better. \"Beats the baseline\" means a margin above both 0.01 and the best model's std across folds. When two models' mean \u00B1 std ranges overlap, the simpler one is recommended (tiesWith names the one with the higher mean).",
+            `Scores are ${r.modelos[0].pliegues}-fold cross-validation means (${r.validacion.tipo === "temporal" ? "each fold is a later stretch of time, trained on everything before it" : "folds fixed by the seed: same input and seed, same answer"}). Gap filling and one-hot encoding are fitted inside each training fold.`,
+            metrica === "r2" ? "Regression: R\u00B2 (1 = perfect, 0 = no better than the mean) ranks the models; MAE (lower is better, in the target's units) is the secondary." : "Higher is better. \"Beats the baseline\" means a margin above both 0.01 and the best model's std across folds (and, when validated by groups, above 1/\u221Agroups: 40 customers with 10 rows each are 40 independent cases, not 400). When two models' mean \u00B1 std ranges overlap, the simpler one is recommended (tiesWith names the one with the higher mean).",
             "Leak detection only catches flagrant cases (one column that alone scores \u2265 0.97 accuracy or \u2265 0.95 R\u00B2); a partial leak looks like a good feature. Dates and free text are not used as features. NA, null, ? and - are read as missing.",
             "The same engine as https://jarroba.com/tools/en/which-model \u2014 paste the CSV there to see the columns and models side by side.",
         ],

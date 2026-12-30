@@ -91,23 +91,29 @@ const JAVA_CAUSE = /^\s*Caused by:\s*(.*)$/;
 const JAVA_SUPPRESSED = /^\s*Suppressed:\s*(.*)$/;
 const JAVA_OMITTED = /^\s*\.{3}\s*(\d+)\s+(?:more|common frames omitted)/;
 const PY_FRAME = /^\s*File\s+"([^"]*)",\s+line\s+(\d+)(?:,\s+in\s+(\S+))?/;
-const PY_HEAD = /^\s*Traceback \(most recent call last\):/;
+const PY_HEAD = /^\s*(?:Exception Group )?Traceback \(most recent call last\):/;
 const PY_EXC = /^\s*([\w.]*(?:Error|Exception|Warning|Interrupt|Exit)[\w.]*)(?::\s?([\s\S]*))?$/;
+const PY_EXC_PROPIA = /^((?:[a-z_]\w*\.)*[A-Z]\w*)(?::\s([\s\S]*))?$/;
+const PY_GRUPO = /^[ \t]*(?:[+|] )?Exception Group Traceback \(most recent call last\):/m;
 const PY_CHAIN = /^\s*(?:The above exception was the direct cause of|During handling of the above exception)/;
-const NODE_FRAME = /^\s*at\s+(?:(.+?)\s+\()?([^()\s]+?):(\d+):(\d+)\)?\s*$/;
-const NODE_HEAD = /^\s*([\w$.]*(?:Error|Exception)[\w$]*)(?::\s?([\s\S]*))?$/;
+const NODE_FRAME = /^\s*at\s+(?:async\s+)?(?:(.+?)\s+\()?([^()\s]+?):(\d+):(\d+)\)?(?:\s*\{)?\s*$/;
+const NODE_HEAD = /^\s*([\w$.]*(?:Error|Exception)[\w$]*(?:\s\[\w+\])?)(?::\s?([\s\S]*))?$/;
+const NODE_CAUSE = /^\s*\[cause\]:\s*(.*)$/;
+const NODE_SIN_PILA = /^\[(\w.*)\](?:\s*\{)?$/;
 const GO_PANIC = /^\s*panic:\s*([\s\S]*)$/;
 const GO_GOROUTINE = /^\s*goroutine\s+\d+\s+\[/;
 const GO_FILE = /^\s*([^\s:]+\.go):(\d+)(?:\s+\+0x[0-9a-f]+)?\s*$/;
-const RUST_PANIC = /^\s*thread '[^']*' panicked at ([^\s:]+):(\d+):(\d+):?\s*$/;
-const RUST_PANIC_1L = /^\s*thread '[^']*' panicked at '(.*)', ([^\s:]+):(\d+):(\d+)\s*$/;
+const RUST_PANIC = /^\s*thread '[^']*'(?: \(\d+\))? panicked at ([^\s:]+):(\d+):(\d+):?\s*$/;
+const RUST_PANIC_1L = /^\s*thread '[^']*'(?: \(\d+\))? panicked at '(.*)', ([^\s:]+):(\d+):(\d+)\s*$/;
 const RUST_FRAME = /^\s*\d+:\s+(.+)$/;
 const RUST_AT = /^\s*at\s+(\.?\/?[^\s:]+):(\d+)/;
 const RUBY_HEAD = /^\s*([^\s:]+):(\d+):in [`'"]([^`'"]*)['"]:\s*(.*?)\s*\(([\w:]+)\)\s*$/;
 const RUBY_FROM = /^\s*from\s+([^\s:]+):(\d+):in [`'"]([^`'"]*)['"]/;
 const PHP_HEAD = /Uncaught\s+([\w\\]+):\s*(.*?)\s+in\s+(\S+):(\d+)\s*$/;
 const PHP_FRAME = /^\s*#\d+\s+(?:(\S+)\((\d+)\):\s*)?(.*)$/;
-const NET_FRAME = /^\s*at\s+([\w.<>`+]+)(?:\([^)]*\))?(?:\s+in\s+(.+?):line\s+(\d+))?\s*$/;
+const NET_FRAME = /^\s*at\s+([\w.<>`+$|[\],]+)(?:\([^)]*\))?(?:\s+in\s+(.+?):line\s+(\d+))?\s*$/;
+const NET_HEAD = /(?:^|\s)((?:[\w`+]+\.)+[\w`+]*Exception[\w`]*(?: \([^)]*\))?)(?::\s([\s\S]*))?$/;
+const NET_SIN_FICHERO = /\n[ \t]{1,60}at [\w.<>`+$|[\],]+\((?:(?!Native Method|Unknown Source)[^():\n]{1,300})?\)\r?(?:\n|$)/;
 const NET_INNER = /^\s*--->\s*(.*)$/;
 @Injectable({ providedIn: "root" })
 export class LogStacktraceService {
@@ -115,25 +121,27 @@ export class LogStacktraceService {
         return this.sniff(text) !== null;
     }
     private sniff(text: string): TraceLang | null {
-        if (/^\s*thread '[^']*' panicked at /m.test(text))
+        if (/^[ \t]*thread '[^']*'(?: \(\d+\))? panicked at /m.test(text))
             return "rust";
-        if (/Uncaught\s+[\w\\]+:.*\sin\s\S+:\d+/.test(text) || /^\s*#\d+\s+\S+\(\d+\):/m.test(text))
+        if (/Uncaught\s+[\w\\]+:.*\sin\s\S+:\d+/.test(text) || /^[ \t]*#\d+\s+\S+\(\d+\):/m.test(text))
             return "php";
-        if (RUBY_HEAD.test(text) || /^\s*from\s+\S+:\d+:in /m.test(text))
+        if (RUBY_HEAD.test(text) || /^[ \t]*from\s+\S+:\d+:in /m.test(text))
             return "ruby";
-        if (PY_HEAD.test(text) || /\n\s*File\s+"[^"]*",\s+line\s+\d+/.test(text))
+        if (PY_HEAD.test(text) || PY_GRUPO.test(text) || /\n[ \t]*File\s+"[^"]*",\s+line\s+\d+/.test(text))
             return "python";
-        if (/\n\s*at\s+[\w$.<>\/]+\([^)]*\.(?:java|kt|scala|groovy)(?::\d+)?\)/.test(text))
+        if (/\n[ \t]*at\s+[\w$.<>\/]+\([^)]*\.(?:java|kt|scala|groovy)(?::\d+)?\)/.test(text))
             return "java";
-        if (/^\s*panic:/m.test(text) && GO_GOROUTINE.test(text))
+        if (/^[ \t]*panic:/m.test(text) && GO_GOROUTINE.test(text))
             return "go";
-        if (/\n\s*goroutine\s+\d+\s+\[/.test(text))
+        if (/\n[ \t]*goroutine\s+\d+\s+\[/.test(text))
             return "go";
-        if (/\n\s*at\s+[\w.<>`+]+.*\sin\s.+:line\s+\d+/.test(text))
+        if (/\n[ \t]*at\s+[\w.<>`+$|[\],]+.*\sin\s.+:line\s+\d+/.test(text))
             return "dotnet";
-        if (/\n\s*at\s+.*:\d+:\d+\)?\s*$/m.test(text))
+        if (/\n[ \t]*at\s+.*:\d+:\d+\)?(?:\s*\{)?\s*$/m.test(text) || /\n[ \t]*\[cause\]: /.test(text))
             return "node";
-        if (/\n\s*at\s+\S/.test(text) && /Caused by:/.test(text))
+        if (NET_SIN_FICHERO.test(text) && text.split("\n", 20).some(l => cabeceraNet(l)))
+            return "dotnet";
+        if (/\n[ \t]*at\s+\S/.test(text) && /Caused by:/.test(text))
             return "java";
         return null;
     }
@@ -148,7 +156,7 @@ export class LogStacktraceService {
                 chain = this.parseJava(lines);
                 break;
             case "python":
-                chain = this.parsePython(lines);
+                chain = this.cadenaPython(bloquesPython(lines));
                 break;
             case "go":
                 chain = this.parseGo(lines);
@@ -231,10 +239,13 @@ export class LogStacktraceService {
         }
         return chain;
     }
-    private parsePython(lines: string[]): ExceptionNode[] {
+    private cadenaPython(b: BloquePy, dentro = false): ExceptionNode[] {
+        return [...this.parsePython(b.lineas, dentro), ...[...b.subs].reverse().flatMap(s => this.cadenaPython(s, true))];
+    }
+    private parsePython(lines: string[], dentro = false): ExceptionNode[] {
         const chain: ExceptionNode[] = [];
         let cur: ExceptionNode = { type: "", message: "", frames: [], omitted: 0 };
-        let started = false;
+        let started = dentro;
         const push = () => {
             if (started || cur.frames.length || cur.type)
                 chain.push(cur);
@@ -259,7 +270,7 @@ export class LogStacktraceService {
                 continue;
             if (/^\s{2,}\S/.test(line) && !PY_EXC.test(line.trim()))
                 continue;
-            const exc = PY_EXC.exec(line);
+            const exc = PY_EXC.exec(line) ?? (cur.frames.length ? PY_EXC_PROPIA.exec(line) : null);
             if (exc && line.trim() !== "") {
                 cur.type = exc[1];
                 cur.message = (exc[2] ?? "").trim();
@@ -284,9 +295,16 @@ export class LogStacktraceService {
                 cur.frames.push({ raw: line, fn: (fr[1] ?? "").trim(), file: fr[2], line: Number(fr[3]), app: false });
                 continue;
             }
-            const head = NODE_HEAD.exec(line.trim());
-            if (head && line.trim() !== "") {
+            const causa = NODE_CAUSE.exec(line)?.[1].trim();
+            const texto = causa ?? line.trim();
+            const sinPila = NODE_SIN_PILA.exec(texto)?.[1] ?? texto;
+            const head = NODE_HEAD.exec(sinPila) ?? (causa ? /^([A-Z][\w$.]*(?:\s\[\w+\])?)(?::\s?([\s\S]*))?$/.exec(sinPila) : null);
+            if (head && texto !== "") {
                 cur = { type: head[1], message: (head[2] ?? "").trim(), frames: [], omitted: 0 };
+                chain.push(cur);
+            }
+            else if (causa && /^['"`]/.test(causa)) {
+                cur = { type: "cause", message: causa, frames: [], omitted: 0 };
                 chain.push(cur);
             }
         }
@@ -342,8 +360,11 @@ export class LogStacktraceService {
                 cur.frames.push({ raw: line, fn: fr[1], file: fr[2] ?? "", line: fr[3] ? Number(fr[3]) : null, app: false });
                 continue;
             }
-            if (!cur && line.trim() !== "" && /Exception/.test(line))
-                cur = open(line);
+            const cab = cur ? null : cabeceraNet(line);
+            if (cab) {
+                cur = { type: cab[1], message: (cab[2] ?? "").trim(), frames: [], omitted: 0 };
+                chain.push(cur);
+            }
         }
         return chain;
     }
@@ -474,6 +495,50 @@ export class LogStacktraceService {
         }
         return out;
     }
+}
+const cabeceraNet = (l: string) => (l.length < 10000 ? NET_HEAD.exec(l.trimEnd()) : null);
+interface BloquePy {
+    lineas: string[];
+    subs: BloquePy[];
+}
+function bloquesPython(lines: string[]): BloquePy {
+    const raiz: BloquePy = { lineas: [], subs: [] };
+    if (!lines.some(l => PY_GRUPO.test(l))) {
+        raiz.lineas = lines;
+        return raiz;
+    }
+    let pila: {
+        col: number;
+        b: BloquePy;
+    }[] = [];
+    for (const l of lines) {
+        const m = /^(\s*)([|+])(.*)$/.exec(l);
+        if (!m) {
+            raiz.lineas.push(l);
+            continue;
+        }
+        const col = m[1].length;
+        const en = pila.findIndex(x => x.col === col);
+        if (m[2] === "+" && m[3].startsWith(" Exception Group Traceback")) {
+            pila = [{ col, b: raiz }];
+            raiz.lineas.push(m[3].trim());
+        }
+        else if (m[2] === "+" && /^(?:-\+)?-+(?: (?:\d+|\.\.\.) -+)?\s*$/.test(m[3]) && en >= 0) {
+            const abre = m[3].startsWith("-+");
+            const numerada = / (?:\d+|\.\.\.) /.test(m[3]);
+            pila = pila.slice(0, abre ? en + 1 : en);
+            if (numerada && pila.length) {
+                const nuevo: BloquePy = { lineas: [], subs: [] };
+                pila[pila.length - 1].b.subs.push(nuevo);
+                pila.push({ col: abre ? col + 2 : col, b: nuevo });
+            }
+        }
+        else if (en >= 0)
+            pila[en].b.lineas.push(m[3].replace(/^ /, ""));
+        else
+            raiz.lineas.push(l);
+    }
+    return raiz;
 }
 export interface CollapsedLine {
     kind: "exception" | "frame" | "folded" | "omitted";

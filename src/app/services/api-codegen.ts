@@ -1,4 +1,4 @@
-import { ApiCampo, ApiPeticion, unirUrl } from "./api-ir";
+import { ApiCampo, ApiPeticion, TEXTOS_ES, TextosApi, codificar, comoSeEnvia, queryEfectiva, tipoImplicito, tokenPortador, unirUrl, } from "./api-ir";
 export type Lenguaje = "curl" | "fetch" | "axios" | "python" | "httpie" | "go" | "java" | "csharp" | "php" | "powershell" | "rust";
 export interface InfoLenguaje {
     id: Lenguaje;
@@ -22,11 +22,17 @@ export function cabecerasEfectivas(p: ApiPeticion): ApiCampo[] {
     const out = p.headers.filter(h => h.activo).map(h => ({ ...h }));
     const a = p.auth;
     const ya = (n: string) => out.some(h => h.nombre.toLowerCase() === n.toLowerCase());
-    if (a.tipo === "bearer" && a.clave && !ya("Authorization")) {
-        out.push({ nombre: "Authorization", valor: `Bearer ${a.clave}`, activo: true });
+    const ct = tipoImplicito(p);
+    if (ct)
+        out.push({ nombre: "Content-Type", valor: ct, activo: true });
+    const token = tokenPortador(a);
+    if (token && !ya("Authorization")) {
+        out.push({ nombre: "Authorization", valor: `Bearer ${token}`, activo: true });
     }
     else if (a.tipo === "basic" && !ya("Authorization")) {
-        out.push({ nombre: "Authorization", valor: `Basic ${basicB64(a.clave ?? "", a.secreto ?? "")}`, activo: true });
+        const par = `${a.clave ?? ""}:${a.secreto ?? ""}`;
+        const valor = par.includes("{{") ? `{{base64(${par.replace(/\{\{|\}\}/g, "")})}}` : basicB64(a.clave ?? "", a.secreto ?? "");
+        out.push({ nombre: "Authorization", valor: `Basic ${valor}`, activo: true });
     }
     else if (a.tipo === "apikey" && a.clave && a.donde !== "query" && !ya(a.clave)) {
         out.push({ nombre: a.clave, valor: a.secreto ?? "", activo: true });
@@ -34,11 +40,7 @@ export function cabecerasEfectivas(p: ApiPeticion): ApiCampo[] {
     return out;
 }
 export function urlEfectiva(p: ApiPeticion): string {
-    const q = [...p.query];
-    if (p.auth.tipo === "apikey" && p.auth.donde === "query" && p.auth.clave) {
-        q.push({ nombre: p.auth.clave, valor: p.auth.secreto ?? "", activo: true });
-    }
-    return unirUrl(p.url, q);
+    return unirUrl(p.url, queryEfectiva(p));
 }
 export function basicB64(usuario: string, clave: string): string {
     const bytes = new TextEncoder().encode(`${usuario}:${clave}`);
@@ -59,20 +61,21 @@ function cuerpoTexto(p: ApiPeticion): string | null {
         return null;
     if (c.tipo === "urlencoded") {
         return (c.campos ?? []).filter(f => f.activo)
-            .map(f => `${encodeURIComponent(f.nombre)}=${encodeURIComponent(f.valor)}`).join("&");
+            .map(f => `${codificar(f.nombre)}=${codificar(f.valor)}`).join("&");
     }
     if (c.tipo === "form-data" || c.tipo === "binario")
         return null;
     return c.texto ?? null;
 }
-function notaCuerpo(p: ApiPeticion, comentario: string): string {
+function notaCuerpo(p: ApiPeticion, comentario: string, t: TextosApi): string {
     const c = p.cuerpo;
+    const linea = (s: string) => `${comentario} ${s.replace(/[\r\n\u2028\u2029]+/g, " ")}\n`;
     if (c.tipo === "form-data") {
         const n = (c.campos ?? []).filter(f => f.activo).map(f => f.nombre).join(", ");
-        return `${comentario} Cuerpo multipart con: ${n || "(sin campos)"} — los ficheros hay que adjuntarlos a mano.\n`;
+        return linea(t.notaMultipart(n));
     }
     if (c.tipo === "binario") {
-        return `${comentario} Cuerpo binario (${c.texto || "fichero"}): su contenido no está en la petición.\n`;
+        return linea(t.notaBinario(c.texto ?? ""));
     }
     return "";
 }
@@ -80,9 +83,7 @@ const esc = {
     doble: (s: string) => s
         .replace(/\\/g, "\\\\").replace(/"/g, "\\\"")
         .replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t"),
-    simple: (s: string) => s
-        .replace(/\\/g, "\\\\").replace(/'/g, "\\'")
-        .replace(/\n/g, "\\n").replace(/\r/g, "\\r"),
+    php: (s: string) => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'"),
     shell: (s: string) => `'${s.replace(/'/g, `'\\''`)}'`,
     ps: (s: string) => `'${s.replace(/'/g, "''")}'`,
     py: (s: string) => {
@@ -92,26 +93,27 @@ const esc = {
         return `${q}${cuerpo}${q}`;
     },
 };
-export function generar(p: ApiPeticion, lenguaje: Lenguaje): string {
+export function generar(peticion: ApiPeticion, lenguaje: Lenguaje, t: TextosApi = TEXTOS_ES): string {
+    const p = comoSeEnvia(peticion);
     const url = urlEfectiva(p);
     const headers = cabecerasEfectivas(p);
     const cuerpo = cuerpoTexto(p);
     const m = p.metodo || "GET";
     switch (lenguaje) {
-        case "curl": return genCurl(m, url, headers, cuerpo, p);
-        case "fetch": return genFetch(m, url, headers, cuerpo, p);
-        case "axios": return genAxios(m, url, headers, cuerpo, p);
-        case "python": return genPython(m, url, headers, cuerpo, p);
-        case "httpie": return genHttpie(m, url, headers, cuerpo, p);
-        case "go": return genGo(m, url, headers, cuerpo, p);
-        case "java": return genJava(m, url, headers, cuerpo, p);
-        case "csharp": return genCsharp(m, url, headers, cuerpo, p);
-        case "php": return genPhp(m, url, headers, cuerpo, p);
-        case "powershell": return genPowershell(m, url, headers, cuerpo, p);
-        case "rust": return genRust(m, url, headers, cuerpo, p);
+        case "curl": return genCurl(m, url, headers, cuerpo, p, t);
+        case "fetch": return genFetch(m, url, headers, cuerpo, p, t);
+        case "axios": return genAxios(m, url, headers, cuerpo, p, t);
+        case "python": return genPython(m, url, headers, cuerpo, p, t);
+        case "httpie": return genHttpie(m, url, headers, cuerpo, p, t);
+        case "go": return genGo(m, url, headers, cuerpo, p, t);
+        case "java": return genJava(m, url, headers, cuerpo, p, t);
+        case "csharp": return genCsharp(m, url, headers, cuerpo, p, t);
+        case "php": return genPhp(m, url, headers, cuerpo, p, t);
+        case "powershell": return genPowershell(m, url, headers, cuerpo, p, t);
+        case "rust": return genRust(m, url, headers, cuerpo, p, t);
     }
 }
-type Gen = (m: string, url: string, h: ApiCampo[], cuerpo: string | null, p: ApiPeticion) => string;
+type Gen = (m: string, url: string, h: ApiCampo[], cuerpo: string | null, p: ApiPeticion, t: TextosApi) => string;
 const genCurl: Gen = (m, url, h, cuerpo, p) => {
     const l = [`curl -X ${m} ${esc.shell(url)}`];
     for (const x of h)
@@ -123,31 +125,33 @@ const genCurl: Gen = (m, url, h, cuerpo, p) => {
             l.push(`  -F ${esc.shell(`${f.nombre}=${f.valor}`)}`);
         }
     }
-    return notaCuerpo(p, "#").replace(/form-data[\s\S]*/, "") + l.join(" \\\n");
+    if (p.cuerpo.tipo === "binario")
+        l.push(`  -T ${esc.shell(p.cuerpo.texto ?? "")}`);
+    return l.join(" \\\n");
 };
-const genFetch: Gen = (m, url, h, cuerpo, p) => {
+const genFetch: Gen = (m, url, h, cuerpo, p, t) => {
     const partes = [`  method: "${m}"`];
     if (h.length) {
         partes.push(`  headers: {\n${h.map(x => `    "${esc.doble(x.nombre)}": "${esc.doble(x.valor)}"`).join(",\n")}\n  }`);
     }
     if (cuerpo !== null)
         partes.push(`  body: ${plantillaJs(cuerpo)}`);
-    return notaCuerpo(p, "//")
+    return notaCuerpo(p, "//", t)
         + `const res = await fetch("${esc.doble(url)}", {\n${partes.join(",\n")},\n});\n`
         + `const data = await res.json();\n`;
 };
-const genAxios: Gen = (m, url, h, cuerpo, p) => {
+const genAxios: Gen = (m, url, h, cuerpo, p, t) => {
     const cfg = [`  method: "${m.toLowerCase()}"`, `  url: "${esc.doble(url)}"`];
     if (h.length) {
         cfg.push(`  headers: {\n${h.map(x => `    "${esc.doble(x.nombre)}": "${esc.doble(x.valor)}"`).join(",\n")}\n  }`);
     }
     if (cuerpo !== null)
         cfg.push(`  data: ${p.cuerpo.tipo === "json" ? objetoJsOJson(cuerpo) : plantillaJs(cuerpo)}`);
-    return notaCuerpo(p, "//")
+    return notaCuerpo(p, "//", t)
         + `import axios from "axios";\n\n`
         + `const { data } = await axios({\n${cfg.join(",\n")},\n});\n`;
 };
-const genPython: Gen = (m, url, h, cuerpo, p) => {
+const genPython: Gen = (m, url, h, cuerpo, p, t) => {
     const l = ["import requests", ""];
     if (h.length) {
         l.push("headers = {");
@@ -175,23 +179,24 @@ const genPython: Gen = (m, url, h, cuerpo, p) => {
             args.push(`data=${esc.py(cuerpo)}`);
         }
     }
-    l.push(`res = requests.${m.toLowerCase()}(${args.join(", ")})`, "print(res.status_code, res.text)");
-    return notaCuerpo(p, "#") + l.join("\n") + "\n";
+    const llamada = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(m) ? `requests.${m.toLowerCase()}(` : `requests.request(${esc.py(m)}, `;
+    l.push(`res = ${llamada}${args.join(", ")})`, "print(res.status_code, res.text)");
+    return notaCuerpo(p, "#", t) + l.join("\n") + "\n";
 };
-const genHttpie: Gen = (m, url, h, cuerpo, p) => {
+const genHttpie: Gen = (m, url, h, cuerpo, p, t) => {
     const l = [`http ${m} ${esc.shell(url)}`];
     for (const x of h)
         l.push(`  ${esc.shell(`${x.nombre}:${x.valor}`)}`);
-    const pre = cuerpo !== null && p.cuerpo.tipo !== "urlencoded" ? `echo ${esc.shell(cuerpo)} | ` : "";
+    const pre = cuerpo !== null && p.cuerpo.tipo !== "urlencoded" ? `printf '%s' ${esc.shell(cuerpo)} | ` : "";
     if (cuerpo !== null && p.cuerpo.tipo === "urlencoded") {
         l[0] = `http --form ${m} ${esc.shell(url)}`;
         for (const f of (p.cuerpo.campos ?? []).filter(c => c.activo)) {
             l.push(`  ${esc.shell(`${f.nombre}=${f.valor}`)}`);
         }
     }
-    return notaCuerpo(p, "#") + pre + l.join(" \\\n");
+    return notaCuerpo(p, "#", t) + pre + l.join(" \\\n");
 };
-const genGo: Gen = (m, url, h, cuerpo, p) => {
+const genGo: Gen = (m, url, h, cuerpo, p, t) => {
     const l = ["package main", "", "import (", "\t\"fmt\"", "\t\"io\"", "\t\"net/http\""];
     if (cuerpo !== null)
         l.push("\t\"strings\"");
@@ -203,9 +208,9 @@ const genGo: Gen = (m, url, h, cuerpo, p) => {
     for (const x of h)
         l.push(`\treq.Header.Set("${esc.doble(x.nombre)}", "${esc.doble(x.valor)}")`);
     l.push("", "\tres, err := http.DefaultClient.Do(req)", "\tif err != nil {", "\t\tpanic(err)", "\t}", "\tdefer res.Body.Close()", "", "\tout, _ := io.ReadAll(res.Body)", "\tfmt.Println(res.Status, string(out))", "}");
-    return notaCuerpo(p, "//") + l.join("\n") + "\n";
+    return notaCuerpo(p, "//", t) + l.join("\n") + "\n";
 };
-const genJava: Gen = (m, url, h, cuerpo, p) => {
+const genJava: Gen = (m, url, h, cuerpo, p, t) => {
     const l = ["import java.net.URI;", "import java.net.http.*;", "", "HttpRequest req = HttpRequest.newBuilder()", `    .uri(URI.create("${esc.doble(url)}"))`];
     for (const x of h)
         l.push(`    .header("${esc.doble(x.nombre)}", "${esc.doble(x.valor)}")`);
@@ -213,9 +218,9 @@ const genJava: Gen = (m, url, h, cuerpo, p) => {
         ? `    .method("${m}", HttpRequest.BodyPublishers.ofString("${esc.doble(cuerpo)}"))`
         : `    .method("${m}", HttpRequest.BodyPublishers.noBody())`);
     l.push("    .build();", "", "HttpResponse<String> res = HttpClient.newHttpClient()", "    .send(req, HttpResponse.BodyHandlers.ofString());", "System.out.println(res.statusCode() + \" \" + res.body());");
-    return notaCuerpo(p, "//") + l.join("\n") + "\n";
+    return notaCuerpo(p, "//", t) + l.join("\n") + "\n";
 };
-const genCsharp: Gen = (m, url, h, cuerpo, p) => {
+const genCsharp: Gen = (m, url, h, cuerpo, p, t) => {
     const l = ["using System.Net.Http;", "", "using var client = new HttpClient();", `var req = new HttpRequestMessage(new HttpMethod("${m}"), "${esc.doble(url)}");`];
     const ct = h.find(x => x.nombre.toLowerCase() === "content-type");
     for (const x of h) {
@@ -227,22 +232,22 @@ const genCsharp: Gen = (m, url, h, cuerpo, p) => {
         l.push(`req.Content = new StringContent("${esc.doble(cuerpo)}", System.Text.Encoding.UTF8, "${esc.doble(ct?.valor.split(";")[0] ?? "text/plain")}");`);
     }
     l.push("", "var res = await client.SendAsync(req);", "Console.WriteLine((int)res.StatusCode + \" \" + await res.Content.ReadAsStringAsync());");
-    return notaCuerpo(p, "//") + l.join("\n") + "\n";
+    return notaCuerpo(p, "//", t) + l.join("\n") + "\n";
 };
-const genPhp: Gen = (m, url, h, cuerpo, p) => {
-    const l = ["<?php", "$ch = curl_init();", `curl_setopt($ch, CURLOPT_URL, '${esc.simple(url)}');`, "curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);", `curl_setopt($ch, CURLOPT_CUSTOMREQUEST, '${m}');`];
+const genPhp: Gen = (m, url, h, cuerpo, p, t) => {
+    const l = ["<?php", "$ch = curl_init();", `curl_setopt($ch, CURLOPT_URL, '${esc.php(url)}');`, "curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);", `curl_setopt($ch, CURLOPT_CUSTOMREQUEST, '${m}');`];
     if (h.length) {
         l.push("curl_setopt($ch, CURLOPT_HTTPHEADER, [");
         for (const x of h)
-            l.push(`    '${esc.simple(`${x.nombre}: ${x.valor}`)}',`);
+            l.push(`    '${esc.php(`${x.nombre}: ${x.valor}`)}',`);
         l.push("]);");
     }
     if (cuerpo !== null)
-        l.push(`curl_setopt($ch, CURLOPT_POSTFIELDS, '${esc.simple(cuerpo)}');`);
+        l.push(`curl_setopt($ch, CURLOPT_POSTFIELDS, '${esc.php(cuerpo)}');`);
     l.push("", "$res = curl_exec($ch);", "echo curl_getinfo($ch, CURLINFO_HTTP_CODE), \" \", $res;", "curl_close($ch);");
-    return notaCuerpo(p, "//") + l.join("\n") + "\n";
+    return notaCuerpo(p, "//", t) + l.join("\n") + "\n";
 };
-const genPowershell: Gen = (m, url, h, cuerpo, p) => {
+const genPowershell: Gen = (m, url, h, cuerpo, p, t) => {
     const l: string[] = [];
     if (h.length) {
         l.push("$headers = @{");
@@ -258,16 +263,16 @@ const genPowershell: Gen = (m, url, h, cuerpo, p) => {
         args.push("-Body $body");
     }
     l.push(`$res = Invoke-RestMethod ${args.join(" ")}`, "$res | ConvertTo-Json -Depth 10");
-    return notaCuerpo(p, "#") + l.join("\n") + "\n";
+    return notaCuerpo(p, "#", t) + l.join("\n") + "\n";
 };
-const genRust: Gen = (m, url, h, cuerpo, p) => {
-    const l = ["use reqwest::Client;", "", "#[tokio::main]", "async fn main() -> Result<(), Box<dyn std::error::Error>> {", "    let client = Client::new();", `    let res = client`, `        .request(reqwest::Method::${m.toUpperCase()}, "${esc.doble(url)}")`];
+const genRust: Gen = (m, url, h, cuerpo, p, t) => {
+    const l = ["use reqwest::Client;", "", "#[tokio::main]", "async fn main() -> Result<(), Box<dyn std::error::Error>> {", "    let client = Client::new();", `    let res = client`, `        .request(${/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT)$/i.test(m) ? `reqwest::Method::${m.toUpperCase()}` : `reqwest::Method::from_bytes(b"${esc.doble(m)}")?`}, "${esc.doble(url)}")`];
     for (const x of h)
         l.push(`        .header("${esc.doble(x.nombre)}", "${esc.doble(x.valor)}")`);
     if (cuerpo !== null)
         l.push(`        .body("${esc.doble(cuerpo)}")`);
     l.push("        .send()", "        .await?;", "", "    println!(\"{} {}\", res.status(), res.text().await?);", "    Ok(())", "}");
-    return notaCuerpo(p, "//") + l.join("\n") + "\n";
+    return notaCuerpo(p, "//", t) + l.join("\n") + "\n";
 };
 function plantillaJs(s: string): string {
     if (!s.includes("\n"))

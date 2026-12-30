@@ -75,7 +75,8 @@ export function stepCicdSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: Reco
                 dur *= cf;
             }
             const flakyF = a["retry"] ? (1 + frac(a["flaky"])) : 1;
-            runnerMin = dur * flakyF;
+            const copies = Math.max(1, num(a["matrix"], 1));
+            runnerMin = dur * flakyF * copies;
             wall = (dur / shards) * flakyF;
         }
         else if (STAGE_LIKE.has(n.kind)) {
@@ -93,6 +94,8 @@ export function stepCicdSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: Reco
         else if (n.kind === "ci_deploy") {
             wall = num(a["duration"], 5) + num(a["bake"], 0);
         }
+        if (n.kind === "ci_stage")
+            shards *= Math.max(1, num(a["matrix"], 1));
         stageWall.set(n.id, wall);
         stageRunnerMin.set(n.id, runnerMin);
         stageShards.set(n.id, shards);

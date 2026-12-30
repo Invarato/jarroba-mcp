@@ -1,8 +1,6 @@
 import { MathMin, cribar, freeVars, normalizaAlias } from "./calc-eval.service";
+import { anula, racional, sinRepetidas } from "./polinomio";
 type Math = MathMin & {
-    rationalize(expr: string, scope?: unknown, detailed?: boolean): {
-        coefficients: number[];
-    };
     eigs(m: unknown): {
         values: {
             toArray(): unknown[];
@@ -31,6 +29,8 @@ export interface Solucion {
     error?: "sin-incognita" | "no-es-ecuacion" | "sin-solucion" | "no-soportada" | "cota";
     variable?: string;
     sinSolucionReal?: boolean;
+    siempre?: boolean;
+    excluidas?: number[];
 }
 const LIMPIEZA = 1e-10;
 function limpia(x: number): number {
@@ -61,13 +61,15 @@ export function resolver(math: Math, ecuacion: string, variable?: string, interv
     const v = variable ?? freeVars(math, expr)[0];
     if (!v)
         return { ok: false, raices: [], error: "sin-incognita" };
+    if (freeVars(math, expr).some(x => x !== v))
+        return { ok: false, raices: [], error: "no-soportada", variable: v };
     const exacta = porPolinomio(math, expr, v);
     if (exacta)
         return exacta;
     const inversa = porInversa(math, ecuacion, v);
     if (inversa)
         return inversa;
-    const grado = gradoDe(math, expr);
+    const grado = gradoDe(math, expr, v);
     const numerica = porBiseccion(math, expr, v, intervalo);
     if (numerica)
         return { ...numerica, grado };
@@ -154,31 +156,35 @@ function porInversa(math: Math, ecuacion: string, v: string): Solucion | null {
     }
     return null;
 }
-function gradoDe(math: Math, expr: string): number | undefined {
-    try {
-        const c = [...math.rationalize(expr, {}, true).coefficients];
-        while (c.length > 1 && Math.abs(c[c.length - 1]) < 1e-14)
-            c.pop();
-        const g = c.length - 1;
-        return g >= 1 ? g : undefined;
-    }
-    catch {
-        return undefined;
-    }
+function gradoDe(math: Math, expr: string, v: string): number | undefined {
+    const r = racional(math, expr, v);
+    return r && r.num.length > 1 ? r.num.length - 1 : undefined;
 }
 function porPolinomio(math: Math, expr: string, v: string): Solucion | null {
-    let coef: number[];
-    try {
-        coef = math.rationalize(expr, {}, true).coefficients;
-    }
-    catch {
-        return null;
-    }
-    if (!Array.isArray(coef) || coef.length < 2)
-        return null;
     if (freeVars(math, expr).length !== 1)
         return null;
-    return porCoeficientes(math, coef, v);
+    const r = racional(math, expr, v);
+    if (!r)
+        return null;
+    const { num, den } = r;
+    if (!num.length)
+        return { ok: true, raices: [], variable: v, siempre: true, excluidas: ceros(math, den, v) };
+    if (num.length === 1)
+        return { ok: true, raices: [], variable: v, sinSolucionReal: true };
+    const s = porCoeficientes(math, num, v);
+    if (!s || den.length < 2)
+        return s;
+    const malas = s.raices.filter(x => anula(den, x));
+    if (!malas.length)
+        return s;
+    const raices = s.raices.filter(x => !anula(den, x));
+    return { ...s, raices, excluidas: malas, sinSolucionReal: !raices.length || undefined };
+}
+function ceros(math: Math, den: readonly number[], v: string): number[] | undefined {
+    if (den.length < 2)
+        return undefined;
+    const r = porCoeficientes(math, den, v)?.raices;
+    return r?.length ? r : undefined;
 }
 function porCoeficientes(math: Math, coef: readonly number[], v: string): Solucion | null {
     const c = [...coef];
@@ -189,6 +195,11 @@ function porCoeficientes(math: Math, coef: readonly number[], v: string): Soluci
         return null;
     if (!c.every(x => Number.isFinite(x)))
         return null;
+    if (grado >= 3) {
+        const simple = sinRepetidas(c);
+        if (simple)
+            return porCoeficientes(math, simple, v);
+    }
     if (grado === 1) {
         const [b, a] = c;
         if (a === 0)
@@ -241,6 +252,8 @@ function porCoeficientes(math: Math, coef: readonly number[], v: string): Soluci
             }
         }
     }
+    if (grado > 25)
+        return null;
     try {
         const n = grado, an = c[n];
         if (!an)
@@ -313,7 +326,9 @@ function porBiseccion(math: Math, expr: string, v: string, intervalo: [
     const N = 2000;
     const paso = (hi - lo) / N;
     const raices: number[] = [];
-    let xPrev = lo, yPrev = f(lo);
+    let xPrev = lo, yPrev = f(lo), xPrev2 = NaN, yPrev2 = NaN;
+    const nada = ruido(math, expr, v);
+    let ceros = nada(lo, yPrev) ? 1 : 0, finitas = Number.isFinite(yPrev) ? 1 : 0;
     if (Number.isFinite(yPrev) && yPrev === 0)
         raices.push(limpia(lo));
     for (let i = 1; i <= N; i++) {
@@ -323,15 +338,28 @@ function porBiseccion(math: Math, expr: string, v: string, intervalo: [
                 raices.push(limpia(x));
             else if (yPrev * y < 0) {
                 const r = afina(f, xPrev, x);
-                if (r !== null)
+                if (r !== null && Math.abs(f(r)) <= 0.000001 * Math.max(Math.abs(yPrev), Math.abs(y)))
+                    raices.push(limpia(r));
+            }
+            else if (Number.isFinite(yPrev2) && yPrev !== 0 && yPrev2 * yPrev > 0
+                && Math.abs(yPrev) <= Math.abs(yPrev2) && Math.abs(yPrev) <= Math.abs(y)) {
+                const r = toca(f, xPrev2, x);
+                if (Math.abs(f(r)) <= 1e-10 * Math.max(Math.abs(yPrev2), Math.abs(y)))
                     raices.push(limpia(r));
             }
         }
+        if (Number.isFinite(y)) {
+            finitas++;
+            if (nada(x, y))
+                ceros++;
+        }
+        xPrev2 = xPrev;
+        yPrev2 = yPrev;
         xPrev = x;
         yPrev = y;
-        if (raices.length >= 32)
-            break;
     }
+    if (finitas > N / 4 && ceros === finitas)
+        return { ok: true, raices: [], metodo: "numerica", variable: v, aproximada: true, intervalo, siempre: true };
     if (!raices.length)
         return null;
     return {
@@ -341,6 +369,36 @@ function porBiseccion(math: Math, expr: string, v: string, intervalo: [
         variable: v,
         aproximada: true,
         intervalo,
+    };
+}
+function ruido(math: Math, expr: string, v: string): (x: number, y: number) => boolean {
+    interface N {
+        type?: string;
+        op?: string;
+        args?: N[];
+        content?: N;
+        evaluate(s: Record<string, number>): unknown;
+    }
+    const terminos = (n: N): N[] => n.type === "ParenthesisNode" && n.content ? terminos(n.content)
+        : n.type === "OperatorNode" && (n.op === "+" || n.op === "-") && n.args ? n.args.flatMap(terminos) : [n];
+    let ts: N[];
+    try {
+        ts = terminos(math.parse(expr) as unknown as N);
+    }
+    catch {
+        return (_x, y) => y === 0;
+    }
+    return (x, y) => {
+        if (y === 0)
+            return true;
+        if (!(Math.abs(y) < 0.000001))
+            return false;
+        try {
+            return Math.abs(y) <= 1e-14 * ts.reduce((a, t) => a + Math.abs(Number(t.evaluate({ [v]: x }))), 0);
+        }
+        catch {
+            return false;
+        }
     };
 }
 function afina(f: (x: number) => number, a: number, b: number): number | null {
@@ -357,6 +415,16 @@ function afina(f: (x: number) => number, a: number, b: number): number | null {
             a = m;
             fa = fm;
         }
+    }
+    return (a + b) / 2;
+}
+function toca(f: (x: number) => number, a: number, b: number): number {
+    for (let i = 0; i < 80; i++) {
+        const p = a + (b - a) / 3, q = b - (b - a) / 3;
+        if (Math.abs(f(p)) <= Math.abs(f(q)))
+            b = q;
+        else
+            a = p;
     }
     return (a + b) / 2;
 }

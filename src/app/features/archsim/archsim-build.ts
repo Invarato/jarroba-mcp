@@ -16,6 +16,7 @@ export interface TplNode {
     partitions?: number;
     fanout?: "split" | "all";
     hitRatio?: number;
+    onDown?: "bypass" | "fail";
     burst?: number;
     replicas?: number;
     readRatio?: number;
@@ -25,7 +26,7 @@ export interface TplNode {
     failRate?: number;
     down?: boolean;
 }
-export const BEHAVIOR_FIELDS = ["partitions", "fanout", "hitRatio", "burst", "replicas", "readRatio", "coldStartMs", "retries", "breaker", "failRate", "down"] as const;
+export const BEHAVIOR_FIELDS = ["partitions", "fanout", "hitRatio", "onDown", "burst", "replicas", "readRatio", "coldStartMs", "retries", "breaker", "failRate", "down"] as const;
 export interface Tpl {
     id: string;
     title: string;

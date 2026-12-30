@@ -34,7 +34,7 @@ const NET_TICKS_AT_EPOCH = 621355968000000000n;
 const FILETIME_AT_EPOCH = 116444736000000000n;
 const INT32_MAX = 2147483647;
 const RE_INT = /^[+-]?\d+$/;
-const RE_DEC = /^\d+\.\d+$/;
+const RE_DEC = /^[+-]?\d+\.\d+$/;
 const RE_UUID = /^([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f])([0-9a-f]{3})-([0-9a-f]{4})-([0-9a-f]{12})$/i;
 const RE_ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
 const RE_OBJECTID = /^[0-9a-f]{24}$/i;
@@ -74,13 +74,17 @@ export class TimestampService {
         if (id)
             return id;
         if (RE_DEC.test(s) && (unit === "auto" || unit === "s" || unit === "excel")) {
-            const [ent, dec] = s.split(".");
-            const esExcel = unit === "excel" || (unit === "auto" && ent.length <= 6);
+            const [entConSigno, dec] = s.replace(/^\+/, "").split(".");
+            const neg = entConSigno.startsWith("-"), ent = entConSigno.replace("-", "");
+            const esExcel = unit === "excel" || (unit === "auto" && !neg && ent.length <= 6);
             if (esExcel) {
                 const unixMs = (Number(s) - 25569) * MS_PER_DAY;
                 return isFinite(unixMs) ? { unixMs, kind: "excel", assumedUtc: true, ambiguous: true } : null;
             }
-            const exactNs = BigInt(ent) * 1000000000n + BigInt(dec.slice(0, 9).padEnd(9, "0"));
+            const abs = BigInt(ent) * 1000000000n + BigInt(dec.slice(0, 9).padEnd(9, "0"));
+            const exactNs = neg ? -abs : abs;
+            if (Math.abs(Number(exactNs) / 1000000) > 8640000000000000)
+                return null;
             return { unixMs: Number(exactNs) / 1000000, kind: "unix-s", assumedUtc: true, ambiguous: false, exactNs };
         }
         if (RE_INT.test(s) && ["discord", "x", "filetime", "dotnet", "excel"].includes(unit)) {
@@ -95,8 +99,13 @@ export class TimestampService {
                 return null;
             return { unixMs, kind: `unix-${detected}` as ParseKind, assumedUtc: true, ambiguous: false, exactNs };
         }
+        const ymd = /^(\d{4})-(\d{2})-(\d{2})(?!\d)/.exec(s);
+        if (ymd && +ymd[3] > new Date(Date.UTC(+ymd[1], +ymd[2], 0)).getUTCDate())
+            return null;
         const date = new Date(s);
         if (isNaN(date.getTime()))
+            return null;
+        if (!/\d{4}|\d[/.-]\d{1,2}[/.-]\d|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b.*\d.*\d/i.test(s))
             return null;
         const unixMs = date.getTime();
         const frac = /[T ]\d{2}:\d{2}:\d{2}\.(\d{4,9})/.exec(s)?.[1];
@@ -260,8 +269,8 @@ export class TimestampService {
             { key: "syslog-3164", group: "log", value: this.syslog3164(d) },
             { key: "syslog-5424", group: "log", value: this.isoWithOffset(d, true) },
             { key: "excel", group: "log", value: (unixMs / MS_PER_DAY + 25569).toString() },
-            { key: "filetime", group: "log", value: (msBig * 10000n + FILETIME_AT_EPOCH).toString() },
-            { key: "dotnet", group: "log", value: (msBig * 10000n + NET_TICKS_AT_EPOCH).toString() },
+            { key: "filetime", group: "log", value: (div(ns, 100n) + FILETIME_AT_EPOCH).toString() },
+            { key: "dotnet", group: "log", value: (div(ns, 100n) + NET_TICKS_AT_EPOCH).toString() },
             { key: "objectid", group: "log", value: this.objectIdPrefix(secBig) },
             { key: "java", group: "lang", value: String(Math.round(unixMs)) + "L" },
             { key: "go-rfc", group: "lang", value: exactNs !== undefined ? this.isoWithOffset(d, true).replace(/\.\d{3}(?=[+-])/, `.${frac}`) : this.isoWithOffset(d, true) },

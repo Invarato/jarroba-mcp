@@ -103,8 +103,14 @@ function tagValores(texto: string): Record<string, string> {
     return out;
 }
 function resultadosAuth(valor: string): ResultadoAutenticacion {
-    const de = (metodo: string) => new RegExp("\\b" + metodo + "\\s*=\\s*(\\w+)", "i").exec(valor)?.[1]?.toLowerCase();
-    return { spf: de("spf"), dkim: de("dkim"), dmarc: de("dmarc") };
+    let limpio = valor;
+    for (let antes = ""; antes !== limpio;) {
+        antes = limpio;
+        limpio = limpio.replace(/\([^()]*\)/g, " ");
+    }
+    const todos = (metodo: string) => [...limpio.matchAll(new RegExp("\\b" + metodo + "\\s*=\\s*(\\w+)", "gi"))].map(m => m[1].toLowerCase());
+    const dkim = todos("dkim");
+    return { spf: todos("spf")[0], dkim: dkim.includes("pass") ? "pass" : dkim[0], dmarc: todos("dmarc")[0] };
 }
 function pareceCabeceras(lineas: string[]): boolean {
     return lineas.some(l => /^(from|authentication-results|dkim-signature|received-spf|return-path|reply-to)\s*:/i.test(l));
@@ -197,23 +203,25 @@ function extraerRegistroDkim(textoOriginal: string): string | null {
     return m[0].split(/\r\n|\r|\n/).map(l => l.trim()).join("");
 }
 function auditarSpf(texto: string, emitir: (h: HallazgoCorreo) => void): void {
-    const mecanismos = texto.trim().split(/\s+/).slice(1);
+    const terminos = texto.trim().split(/\s+/).slice(1);
+    const iAll = terminos.findIndex(m => /^[+\-~?]?all$/i.test(m));
+    const mecanismos = iAll < 0 ? terminos : terminos.slice(0, iAll);
     const CUENTAN = /^[+\-~?]?(?:(?:include|exists):|(?:a|mx|ptr)(?::|\/|$))/i;
     const consultas = mecanismos.filter(m => CUENTAN.test(m) || /^redirect=/i.test(m)).length;
-    if (consultas >= 10) {
+    if (consultas > 10) {
         emitir({ regla: "spf-demasiadas-consultas", gravedad: "alto", fragmento: texto.trim(), datos: { consultas: String(consultas) } });
     }
     if (mecanismos.some(m => /^ptr(:|$)/i.test(m.replace(/^[+\-~?]/, "")))) {
         emitir({ regla: "spf-ptr-obsoleto", gravedad: "aviso", fragmento: mecanismos.find(m => /^ptr(:|$)/i.test(m.replace(/^[+\-~?]/, ""))) ?? "ptr" });
     }
-    const ultimo = mecanismos[mecanismos.length - 1] ?? "";
-    if (/^all$/i.test(ultimo) || /^\+all$/i.test(ultimo)) {
-        emitir({ regla: "spf-todo-permite", gravedad: "critico", fragmento: ultimo });
+    const all = terminos[iAll] ?? "";
+    if (/^\+?all$/i.test(all)) {
+        emitir({ regla: "spf-todo-permite", gravedad: "critico", fragmento: all });
     }
-    else if (/^\?all$/i.test(ultimo)) {
-        emitir({ regla: "spf-todo-neutral", gravedad: "aviso", fragmento: ultimo });
+    else if (/^\?all$/i.test(all)) {
+        emitir({ regla: "spf-todo-neutral", gravedad: "aviso", fragmento: all });
     }
-    else if (!/all$/i.test(ultimo)) {
+    else if (!all && !terminos.some(m => /^redirect=/i.test(m))) {
         emitir({ regla: "spf-sin-all", gravedad: "aviso", fragmento: texto });
     }
 }
@@ -225,8 +233,8 @@ function auditarDmarc(texto: string, emitir: (h: HallazgoCorreo) => void): void 
         return;
     }
     const p = (t["p"] ?? "").toLowerCase();
-    if (!t["p"])
-        emitir({ regla: "dmarc-sin-p", gravedad: "aviso", fragmento: "" });
+    if (!(p in FUERZA_DMARC))
+        emitir({ regla: "dmarc-sin-p", gravedad: "aviso", fragmento: t["p"] ? `p=${t["p"]}` : "" });
     else if (p === "none")
         emitir({ regla: "dmarc-p-none", gravedad: "aviso", fragmento: "p=none" });
     const fuerza = FUERZA_DMARC[p] ?? 0;

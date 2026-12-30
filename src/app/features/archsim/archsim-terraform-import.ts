@@ -8,6 +8,7 @@ export type TerraformError = {
 } | {
     code: "nothing-drawable";
     resources: number;
+    unknown: string[];
 };
 export type TerraformNote = {
     code: "edges-deduced";
@@ -16,6 +17,15 @@ export type TerraformNote = {
 } | {
     code: "unknown";
     names: string[];
+} | {
+    code: "instances-unknown";
+    names: string[];
+} | {
+    code: "unclosed";
+    name: string;
+} | {
+    code: "bridges";
+    count: number;
 } | {
     code: "plumbing";
     count: number;
@@ -36,12 +46,15 @@ export type TerraformNote = {
     code: "via-shared-name";
     count: number;
 };
+const LOST = new Set<TerraformNote["code"]>(["unknown", "modules", "instances-unknown", "unclosed"]);
+export const isTerraformLoss = (n: TerraformNote): boolean => LOST.has(n.code);
 export interface TfResource {
     type: string;
     name: string;
     body: string;
     refs: string[];
     eventRefs: string[];
+    data?: boolean;
 }
 export interface TerraformResult {
     state?: ArchState;
@@ -116,6 +129,7 @@ const M: [
 ];
 const PLUMBING = /(^|_)(vpc|subnet|subnetwork|security_group|network_acl|route|route_table|internet_gateway|nat_gateway|nat|eip|address|network_interface|iam|kms|key_pair|log_group|log_stream|metric_alarm|dashboard|acm|route53|dns|certificate|secret|ssm|ecr|repository|resource_group|virtual_network|network_security|role|policy|service_account|project|firewall|monitor|alert|diagnostic|private_endpoint|private_dns|public_ip|network|key_vault|iam_user|iam_group|security_group_rule|identity|budget|backup|random|null|time|tls|local|archive)(_|$)/;
 const EVENT = /^(aws_lambda_event_source_mapping|aws_sns_topic_subscription|aws_cloudwatch_event_target|aws_s3_bucket_notification|aws_pipes_pipe|google_pubsub_subscription|google_eventarc_trigger|google_storage_notification|azurerm_eventgrid_event_subscription|azurerm_eventgrid_system_topic_event_subscription)$/;
+const HELPER = /^(random|null|tls|time|local|archive|http|template|external|terraform|cloudinit)_/;
 const CLOUD = /^(aws|azurerm|google|kubernetes)_/;
 const RANK: Partial<Record<ArchNodeKind, number>> = {
     client: 0,
@@ -142,7 +156,9 @@ const rankOf = (k: ArchNodeKind) => RANK[k] ?? 4;
 export function parseHcl(src: string): {
     resources: TfResource[];
     modules: string[];
+    unclosed?: string;
 } {
+    let unclosed: string | undefined;
     const resources: TfResource[] = [];
     const modules: string[] = [];
     let i = 0;
@@ -172,6 +188,7 @@ export function parseHcl(src: string): {
         i = end ? i + m[0].length + end.index + end[0].length : src.length;
         return true;
     };
+    let open = false;
     const block = (): string => {
         const start = i;
         let depth = 1;
@@ -189,7 +206,8 @@ export function parseHcl(src: string): {
                 depth--;
             i++;
         }
-        return src.slice(start, i - 1);
+        open = depth > 0;
+        return src.slice(start, open ? i : i - 1);
     };
     while (i < src.length) {
         if (skipComment())
@@ -199,10 +217,12 @@ export function parseHcl(src: string): {
             i += m[0].length;
             const labels = [...m[2].matchAll(/"([^"]*)"/g)].map(x => x[1]);
             const body = block();
+            if (open)
+                unclosed = [m[1], ...labels].join(" ");
             if (m[1] === "resource" && labels.length >= 2)
                 resources.push({ type: labels[0], name: labels[1], body, refs: refsIn(body), eventRefs: eventRefsIn(body) });
             if (m[1] === "data" && labels[0] === "aws_iam_policy_document" && labels[1])
-                resources.push({ type: labels[0], name: labels[1], body, refs: refsIn(body), eventRefs: [] });
+                resources.push({ type: labels[0], name: labels[1], body, refs: refsIn(body), eventRefs: [], data: true });
             if (m[1] === "module" && labels[0])
                 modules.push(labels[0]);
             continue;
@@ -213,7 +233,7 @@ export function parseHcl(src: string): {
         }
         i++;
     }
-    return { resources, modules };
+    return { resources, modules, unclosed };
 }
 const REF = /\b((?:aws|azurerm|google|kubernetes)_[a-z0-9_]+)\.([A-Za-z_][\w-]*)/g;
 const refsIn = (body: string) => [...new Set([...body.matchAll(REF)].map(m => `${m[1]}.${m[2]}`))];
@@ -242,7 +262,7 @@ function parseTfJson(d: Record<string, unknown>): {
     const resources: TfResource[] = [];
     for (const [type, byName] of Object.entries((d["resource"] ?? {}) as Record<string, Record<string, unknown>>))
         for (const [name, cfg] of Object.entries(byName ?? {})) {
-            const body = JSON.stringify(cfg);
+            const body = JSON.stringify(cfg, null, 1);
             resources.push({ type, name, body, refs: refsIn(body), eventRefs: [] });
         }
     return { resources, modules: Object.keys((d["module"] ?? {}) as object) };
@@ -254,6 +274,19 @@ function attrNum(body: string, key: string): number | null {
     const m = new RegExp(`(^|\\n)\\s*"?${key}"?\\s*[=:]\\s*(\\d+)\\b`).exec(body);
     return m ? Number(m[2]) : null;
 }
+function topLevel(body: string): string {
+    const b = body.trim().startsWith("{") ? body.trim().slice(1, -1) : body;
+    let depth = 0, out = "";
+    for (const c of b) {
+        if (c === "{")
+            depth++;
+        if (!depth)
+            out += c;
+        if (c === "}")
+            depth = Math.max(0, depth - 1);
+    }
+    return out;
+}
 export function importTerraform(text: string): TerraformResult {
     const notes: TerraformNote[] = [];
     if (!text || !text.trim())
@@ -261,6 +294,7 @@ export function importTerraform(text: string): TerraformResult {
     let parsed: {
         resources: TfResource[];
         modules: string[];
+        unclosed?: string;
     };
     const t = text.trim();
     if (t.startsWith("{")) {
@@ -276,26 +310,34 @@ export function importTerraform(text: string): TerraformResult {
     const { resources, modules } = parsed;
     if (modules.length)
         notes.push({ code: "modules", names: modules });
-    if (!resources.length)
+    if (parsed.unclosed)
+        notes.push({ code: "unclosed", name: parsed.unclosed });
+    if (!resources.some(r => !r.data))
         return { error: { code: "no-resources" }, notes };
     const key = (r: TfResource) => `${r.type}.${r.name}`;
     const byKey = new Map(resources.map(r => [key(r), r]));
     const mapOf = (r: TfResource) => M.find(([re]) => re.test(r.type))?.[1];
     const replicaOf = new Map<string, string>();
     for (const r of resources) {
-        const m = /replicate_source_db\s*=\s*([a-z0-9_]+\.[\w-]+)/.exec(r.body) ?? /source_server_id\s*=\s*([a-z0-9_]+\.[\w-]+)/.exec(r.body);
+        const m = /replicate_source_db"?\s*[=:]\s*"?(?:\$\{)?([a-z0-9_]+\.[\w-]+)/.exec(r.body) ?? /source_server_id\s*=\s*([a-z0-9_]+\.[\w-]+)/.exec(r.body);
         if (m && byKey.has(m[1]) && mapOf(r)?.kind === "db")
             replicaOf.set(key(r), m[1]);
     }
     const drawn = resources.filter(r => mapOf(r) && !replicaOf.has(key(r)));
-    const unknown = resources.filter(r => !mapOf(r) && CLOUD.test(r.type) && !PLUMBING.test(r.type.replace(CLOUD, "")) && !EVENT.test(r.type) && !isConnector(r.type));
-    const plumbing = resources.filter(r => PLUMBING.test(r.type.replace(CLOUD, "")));
+    const rest = resources.filter(r => !r.data && !mapOf(r));
+    const bridge = (r: TfResource) => EVENT.test(r.type) || CLOUD.test(r.type) && isConnector(r.type);
+    const isPlumbing = (r: TfResource) => !EVENT.test(r.type) && (HELPER.test(r.type) || PLUMBING.test(r.type.replace(CLOUD, "")));
+    const plumbing = rest.filter(isPlumbing), bridges = rest.filter(r => !isPlumbing(r) && bridge(r));
+    const unknown = rest.filter(r => !isPlumbing(r) && !bridge(r));
+    const total = resources.filter(r => !r.data).length;
     if (!drawn.length)
-        return { error: { code: "nothing-drawable", resources: resources.length }, notes };
+        return { error: { code: "nothing-drawable", resources: total, unknown: unknown.map(key) }, notes };
     if (unknown.length)
-        notes.push({ code: "unknown", names: unknown.map(key).slice(0, 12) });
+        notes.push({ code: "unknown", names: unknown.map(key) });
     if (plumbing.length)
         notes.push({ code: "plumbing", count: plumbing.length });
+    if (bridges.length)
+        notes.push({ code: "bridges", count: bridges.length });
     const drawnSet = new Set(drawn.map(key));
     const adj = new Map<string, Set<string>>();
     const add = (a: string, b: string) => { if (a === b)
@@ -446,6 +488,9 @@ export function importTerraform(text: string): TerraformResult {
         }
     const rows = new Map<number, number>();
     const placed = (k: string) => { const c = col.get(k) ?? (rankOf(kindOf(k)) + 1); const r = rows.get(c) ?? 0; rows.set(c, r + 1); return { col: c, row: r }; };
+    const uncounted = drawn.filter(r => attrNum(r.body, "count") == null && /(^|\n)\s*"?(count|for_each)"?\s*[=:]/.test(topLevel(r.body)));
+    if (uncounted.length)
+        notes.push({ code: "instances-unknown", names: uncounted.map(key) });
     const tplNodes: TplNode[] = [];
     if (entries.length)
         tplNodes.push({ ref: CLIENT, kind: "client", label: "Usuarios", ...placed(CLIENT) });
@@ -483,7 +528,7 @@ export function importTerraform(text: string): TerraformResult {
             if (idx >= 0 && state.nodes[idx])
                 state.nodes[idx].autoscale = true;
         }
-    return { state, notes, stats: { resources: resources.length, components: drawn.length, edges: edges.length - entries.length, providers: [...providers] } };
+    return { state, notes, stats: { resources: total, components: drawn.length, edges: edges.length - entries.length, providers: [...providers] } };
 }
 function isConnector(type: string): boolean {
     return /(s3_object|bucket_object|api_gateway_account|authorizer|domain_name|api_mapping|base_path_mapping|listener|target_group|attachment|integration|_route$|routes|method|stage|deployment|permission|association|url_map|target_http|target_https|forwarding_rule|backend$|backend_bucket|health_check|instance_group$|event_rule|task_definition|launch_template|launch_configuration|api_management_api|frontdoor_(origin|endpoint|route)|cdn_frontdoor|function_app_function|_policy$|_settings?$|bucket_(versioning|acl|public|server_side|lifecycle|cors|website|ownership|logging)|database$|_db$|sql_user|parameter_group|subnet_group|option_group|cluster_instance|consumer_group|namespace|queue_policy|topic_policy|lambda_alias|lambda_layer|cloudwatch_event_rule|service_plan|app_service_plan|container_app_environment|log_analytics|application_insights|storage_container|storage_queue|storage_blob|sql_server|mssql_server|kubernetes_cluster$|eks_cluster$|ecs_cluster$|container_cluster$|cosmosdb_sql|cosmosdb_mongo|dynamodb_table_item|sqs_queue_redrive|sns_topic_policy)/.test(type);

@@ -1,4 +1,5 @@
 import { SceneTransition, DEFAULT_TRANSITION_MS, DEFAULT_HOLD_MS, Cam } from "./diagram-anim";
+import { limpiaValores } from "../../shared/svg-valores";
 import { ShapeKind, SHAPE_SIZES, TextRun, SHAPE_PARAM_KEYS } from "./diagram-shapes";
 import { ChartSpec, ChartType, CHART_TYPES, sampleChart } from "./diagram-charts";
 import { ImportNode, ImportEdge, ImportResult, layeredLayout, IMPORT_NODE_EXTRA, IMPORT_EDGE_EXTRA } from "./diagram-mermaid";
@@ -278,6 +279,7 @@ export function importJtd(text: string): {
         const { frames, ...rest } = doc;
         doc = { ...rest, ...frames[0], jtd: rest.jtd } as JtdDoc;
     }
+    doc = limpiaValores(doc);
     const nodes: ImportNode[] = [], edges: ImportEdge[] = [];
     const shapeOk = new Set<string>(JTD_SHAPES);
     const explicit = new Set<string>();

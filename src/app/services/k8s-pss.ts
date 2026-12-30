@@ -1,6 +1,6 @@
 import { Carga, HallazgoK8s, Modelo } from "./k8s-network";
 export type NivelPss = "privileged" | "baseline" | "restricted";
-export type CheckPss = "windowsHostProcess" | "hostNamespaces" | "privileged" | "capabilities_baseline" | "hostPathVolumes" | "hostPorts" | "hostProbesAndHostLifecycle" | "appArmorProfile" | "seLinuxOptions" | "procMount" | "seccompProfile_baseline" | "sysctls" | "restrictedVolumes" | "allowPrivilegeEscalation" | "runAsNonRoot" | "runAsUser" | "seccompProfile_restricted" | "capabilities_restricted" | "procMount_restricted";
+export type CheckPss = "windowsHostProcess" | "hostNamespaces" | "privileged" | "capabilities_baseline" | "hostPathVolumes" | "hostPorts" | "hostProbesAndHostLifecycle" | "appArmorProfile" | "seLinuxOptions" | "procMount" | "seccompProfile_baseline" | "sysctls" | "restrictedVolumes" | "allowPrivilegeEscalation" | "runAsNonRoot" | "runAsUser" | "seccompProfile_restricted" | "capabilities_restricted" | "procMount_restricted" | "cgroupOptions";
 type Spec = Record<string, any>;
 const lista = (x: unknown): any[] => (Array.isArray(x) ? x : []);
 const contenedores = (s: Spec): any[] => [...lista(s["initContainers"]), ...lista(s["containers"]), ...lista(s["ephemeralContainers"])];
@@ -18,7 +18,8 @@ const procMountOk = (s: Spec) => contenedores(s).every(c => sc(c)?.procMount ===
 const hostSondas = (p: any) => !!(p?.httpGet?.host || p?.tcpSocket?.host);
 const BASELINE: Record<string, (s: Spec, anot: Record<string, string>) => boolean> = {
     windowsHostProcess: s => psc(s)?.windowsOptions?.hostProcess !== true && contenedores(s).every(c => sc(c)?.windowsOptions?.hostProcess !== true),
-    hostNamespaces: s => s["hostNetwork"] !== true && s["hostPID"] !== true && s["hostIPC"] !== true,
+    hostNamespaces: s => s["hostNetwork"] !== true && s["hostPID"] !== true && s["hostIPC"] !== true
+        && contenedores(s).every(c => c?.hostCgroupNamespace !== true),
     privileged: s => contenedores(s).every(c => sc(c)?.privileged !== true),
     capabilities_baseline: s => contenedores(s).every(c => lista(sc(c)?.capabilities?.add).every(x => CAPS_BASELINE.has(String(x)))),
     hostPathVolumes: s => lista(s["volumes"]).every(v => !v?.hostPath),
@@ -71,6 +72,10 @@ const RESTRICTED: Record<string, {
             return !!caps && lista(caps.drop).includes("ALL") && lista(caps.add).every(x => x === "NET_BIND_SERVICE");
         }) },
     procMount_restricted: { sustituye: "procMount", pasa: s => procMountOk(s) },
+    cgroupOptions: { pasa: s => contenedores(s).every(c => {
+            const m = sc(c)?.cgroupOptions?.mountMode;
+            return m === undefined || m === null || m === "ReadOnly";
+        }) },
 };
 export interface ResultadoPss {
     carga: string;

@@ -12,12 +12,16 @@ export interface Material {
     valence: number;
     muN: number;
     muP: number;
+    edMeV: number;
+    eaMeV: number;
+    mottN: number;
+    mottP: number;
     niRef300: number;
 }
 export const MATERIALS: Record<MaterialId, Material> = {
-    Si: { id: "Si", eg300: 1.124, eg0: 1.17, varshniA: 0.000473, varshniB: 636, nc300: 28600000000000000000, nv300: 31000000000000000000, epsR: 11.7, valence: 4, niRef300: 10000000000, muN: 1400, muP: 450 },
-    Ge: { id: "Ge", eg300: 0.661, eg0: 0.7437, varshniA: 0.0004774, varshniB: 235, nc300: 10400000000000000000, nv300: 6000000000000000000, epsR: 16, valence: 4, niRef300: 23000000000000, muN: 3900, muP: 1900 },
-    GaAs: { id: "GaAs", eg300: 1.424, eg0: 1.519, varshniA: 0.0005405, varshniB: 204, nc300: 470000000000000000, nv300: 9000000000000000000, epsR: 12.9, valence: 4, niRef300: 2200000, muN: 8500, muP: 400 },
+    Si: { id: "Si", eg300: 1.124, eg0: 1.17, varshniA: 0.000473, varshniB: 636, nc300: 28600000000000000000, nv300: 31000000000000000000, epsR: 11.7, valence: 4, niRef300: 10000000000, muN: 1400, muP: 450, edMeV: 45, eaMeV: 45, mottN: 3700000000000000000, mottP: 4000000000000000000 },
+    Ge: { id: "Ge", eg300: 0.661, eg0: 0.7437, varshniA: 0.0004774, varshniB: 235, nc300: 10400000000000000000, nv300: 6000000000000000000, epsR: 16, valence: 4, niRef300: 23000000000000, muN: 3900, muP: 1900, edMeV: 12, eaMeV: 10, mottN: 250000000000000000, mottP: 200000000000000000 },
+    GaAs: { id: "GaAs", eg300: 1.424, eg0: 1.519, varshniA: 0.0005405, varshniB: 204, nc300: 470000000000000000, nv300: 9000000000000000000, epsR: 12.9, valence: 4, niRef300: 2200000, muN: 8500, muP: 400, edMeV: 5.8, eaMeV: 31, mottN: 16000000000000000, mottP: 10000000000000000000 },
 };
 export const K_EV = 0.00008617333;
 export const Q = 1.602176634e-19;
@@ -32,6 +36,7 @@ export interface BandState {
     ni: number;
     nd: number;
     na: number;
+    ionizado: number;
     n: number;
     p: number;
     type: CarrierType;
@@ -67,26 +72,50 @@ export class SemiconductorService {
         const ni = Math.sqrt(nc * nv) * Math.exp(-eg / (2 * K_EV * T));
         return { ni: finite(ni), nc: finite(nc), nv: finite(nv), eg };
     }
+    private retenida(x: number, dopaje: number, nBanda: number, t: number, meV: number, g: number, mott: number): number {
+        if (!(dopaje > 0) || !(x > 0))
+            return 0;
+        const e = (meV / 1000) / (1 + (dopaje / (0.6 * mott)) ** 2);
+        const b = 1 / (1 + (dopaje / (1.6 * mott)) ** 2.3);
+        const n1 = nBanda * Math.exp(-e / (K_EV * t));
+        return b / (1 + n1 / (g * x));
+    }
     bands(mat: Material, t: number, nd: number, na: number): BandState {
         const T = safeT(t);
         const { ni, nc, nv, eg } = this.intrinsic(mat, T);
         const Nd = nonNeg(nd);
         const Na = nonNeg(na);
-        const medio = (Nd - Na) / 2;
-        const raiz = Math.sqrt(medio * medio + ni * ni);
-        let n: number, p: number;
-        if (medio >= 0) {
-            n = finite(medio + raiz);
-            p = finite((ni * ni) / n);
+        const ndRet = (n: number) => Nd * this.retenida(n, Nd, nc, T, mat.edMeV, 2, mat.mottN);
+        const naRet = (p: number) => Na * this.retenida(p, Na, nv, T, mat.eaMeV, 4, mat.mottP);
+        const tipoN = (Nd - Na) + (naRet(ni) - ndRet(ni)) >= 0;
+        const carga = (x: number): number => {
+            const y = x > 0 ? (ni * ni) / x : 0;
+            return tipoN ? x - y + (Na - Nd) + (ndRet(x) - naRet(y)) : x - y + (Nd - Na) + (naRet(x) - ndRet(y));
+        };
+        let mayor = ni;
+        if (Nd > 0 || Na > 0) {
+            let lo = Math.log(Math.max(ni, 1e-300)), hi = Math.log(ni + Math.max(Nd, Na) + 1);
+            for (let i = 0; i < 200 && hi - lo > 1e-15 * Math.max(1, Math.abs(hi)); i++) {
+                const m = (lo + hi) / 2;
+                if (m <= lo || m >= hi)
+                    break;
+                if (carga(Math.exp(m)) > 0)
+                    hi = m;
+                else
+                    lo = m;
+            }
+            mayor = finite(Math.exp((lo + hi) / 2));
         }
-        else {
-            p = finite(-medio + raiz);
-            n = finite((ni * ni) / p);
-        }
-        const efMinusEi = finite(K_EV * T * Math.log(n / ni));
+        const menor = finite((ni * ni) / mayor);
+        const n = tipoN ? mayor : menor, p = tipoN ? menor : mayor;
+        const ndI = Nd - ndRet(n), naI = Na - naRet(p);
         const eiFromEv = (nc > 0 && nv > 0)
             ? eg / 2 + (K_EV * T / 2) * Math.log(nv / nc)
             : eg / 2;
+        const signo = tipoN ? 1 : -1;
+        const efMinusEi = ni > 0 ? finite(signo * K_EV * T * Math.log(mayor / ni))
+            : mayor > 1e-299 ? finite(tipoN ? eg + K_EV * T * Math.log(mayor / nc) - eiFromEv : -K_EV * T * Math.log(mayor / nv) - eiFromEv)
+                : 0;
         const umbral = Math.max(ni * 0.001, 1);
         const type: CarrierType = Math.abs(Nd - Na) < umbral ? "intrinseco" : (Nd > Na ? "n" : "p");
         return {
@@ -95,11 +124,12 @@ export class SemiconductorService {
             nc,
             nv,
             ni,
-            nd: Nd,
-            na: Na,
+            nd: ndI,
+            na: naI,
             n,
             p,
             type,
+            ionizado: Nd + Na > 0 ? (ndI + naI) / (Nd + Na) : 1,
             efMinusEi,
             efFromEv: clamp(eiFromEv + efMinusEi, 0, eg),
         };

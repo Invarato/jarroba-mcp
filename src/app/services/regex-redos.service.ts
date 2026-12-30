@@ -40,7 +40,7 @@ interface Recheck {
 }
 let cargado: Promise<Recheck> | null = null;
 function recheck(): Promise<Recheck> {
-    cargado ??= import("recheck/lib/browser.js")
+    cargado ??= import("recheck/lib/browser")
         .then((m) => {
         const mod = m as unknown as Partial<Recheck> & {
             default?: Partial<Recheck>;
@@ -71,19 +71,34 @@ export function traducirDiagnostico(d: RecheckDiag): DiagnosticoRedos {
     };
 }
 const ATOMO = String.raw `(?:\[(?:\\.|[^\]\\])*\]|\\[^\s]|[^\\()[\]|+*?{}.^$])`;
-const ANIDADO = new RegExp(String.raw `\((\?:)?(${ATOMO}|\.)([+*])\)([+*])`, "g");
-const TRAMOS = new RegExp(String.raw `\((\?:)?(${ATOMO})\+(${ATOMO})\?\)([+*])`, "g");
+const ANIDADO = new RegExp(String.raw `\((\?:)?(${ATOMO}|\.)([+*])\)([+*])(?!\?)`, "y");
+const TRAMOS = new RegExp(String.raw `\((\?:)?(${ATOMO})\+(${ATOMO})\?\)([+*])(?!\?)`, "y");
+const OPACO = /\\[^]|\[(?:\\[^]|[^\]\\])*\]/y;
 export function sugerirReescritura(patron: string): string | null {
-    let s = patron.replace(ANIDADO, (_m, nc: string | undefined, a: string, q1: string, q2: string) => {
-        const q = q1 === "+" && q2 === "+" ? "+" : "*";
-        return nc ? `${a}${q}` : `(${a}${q})`;
-    });
-    s = s.replace(TRAMOS, (_m, nc: string | undefined, a: string, b: string, q: string) => {
-        const cuerpo = `${a}+(?:${b}${a}+)*${b}?`;
-        const g = nc ? `(?:${cuerpo})` : `(${cuerpo})`;
-        return q === "*" ? `${g}?` : g;
-    });
-    return s === patron ? null : s;
+    let s = "", referencia = false;
+    for (let i = 0; i < patron.length;) {
+        OPACO.lastIndex = ANIDADO.lastIndex = TRAMOS.lastIndex = i;
+        let m: RegExpExecArray | null;
+        if ((m = OPACO.exec(patron))) {
+            referencia ||= /^\\[1-9k]/.test(m[0]);
+            s += m[0];
+        }
+        else if ((m = ANIDADO.exec(patron))) {
+            const [, nc, a, q1, q2] = m, q = q1 === "+" && q2 === "+" ? "+" : "*";
+            s += nc ? `${a}${q}` : `(${a}${q})`;
+        }
+        else if ((m = TRAMOS.exec(patron))) {
+            const [, nc, a, b, q] = m, cuerpo = `${a}+(?:${b}${a}+)*${b}?`, g = nc ? `(?:${cuerpo})` : `(${cuerpo})`;
+            s += q === "*" ? `${g}?` : g;
+        }
+        else {
+            s += patron[i];
+            i++;
+            continue;
+        }
+        i += m[0].length;
+    }
+    return referencia || s === patron ? null : s;
 }
 export function trocearPatron(patron: string, zonas: readonly {
     inicio: number;

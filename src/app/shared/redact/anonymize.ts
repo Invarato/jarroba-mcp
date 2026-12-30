@@ -252,19 +252,25 @@ export function anonymize(text: string, cfg: AnonymizeConfig, carry?: AnonymizeC
 }
 const combinadas = new Map<string, RegExp>();
 function palabrasPresentes(text: string, detectors: readonly Detector[]): Set<string> {
-    const todas = [...new Set(detectors.flatMap(d => d.keywords ?? []))];
+    const todas = [...new Set(detectors.flatMap(d => d.keywords ?? []))].sort((a, b) => b.length - a.length);
     const vistas = new Set<string>();
     if (!todas.length)
         return vistas;
     const clave = todas.join("\0");
     let re = combinadas.get(clave);
     if (!re) {
-        re = new RegExp(todas.map(escapeRegExp).join("|"), "gi");
+        re = new RegExp(`(?=(${todas.map(escapeRegExp).join("|")}))`, "gi");
         combinadas.set(clave, re);
     }
     re.lastIndex = 0;
-    for (const m of text.matchAll(re))
-        vistas.add(m[0].toLowerCase());
+    for (const m of text.matchAll(re)) {
+        const k = m[1].toLowerCase();
+        if (vistas.has(k))
+            continue;
+        for (const o of todas)
+            if (k.startsWith(o))
+                vistas.add(o);
+    }
     return vistas;
 }
 function applyOp(s: Internal, counters: Map<string, number>, valueToken: Map<string, string>, tokenMap: Record<string, string>, hashKey: Uint8Array): string {
@@ -288,7 +294,7 @@ function applyOp(s: Internal, counters: Map<string, number>, valueToken: Map<str
             }
             return tok;
         }
-        default: return s.fixed ?? s.det?.placeholder ?? `[${s.entity.toUpperCase()}]`;
+        default: return s.fixed ?? (typeof s.det?.placeholder === "function" ? s.det.placeholder(s.value) : s.det?.placeholder) ?? `[${s.entity.toUpperCase()}]`;
     }
 }
 export function deanonymize(text: string, tokenMap: Record<string, string>): string {

@@ -28,6 +28,7 @@ export interface DetectResult {
     word: string;
     secded?: boolean;
     doubleError?: boolean;
+    uncorrectable?: boolean;
     overallOk?: boolean;
 }
 export interface HammingOptions {
@@ -201,7 +202,11 @@ export class HammingService {
         const corrected = [...received];
         let hasError = false;
         let errorPosition = 0;
-        if (syndromeVal !== 0 && syndromeVal <= total) {
+        const uncorrectable = syndromeVal > total;
+        if (uncorrectable) {
+            hasError = true;
+        }
+        else if (syndromeVal !== 0) {
             hasError = true;
             errorPosition = syndromeVal;
             corrected[syndromeVal] ^= 1;
@@ -215,7 +220,7 @@ export class HammingService {
                 wasFlipped: i === syndromeVal,
             });
         }
-        return { checks, syndrome: syndromeVal, hasError, errorPosition, bits, word: corrected.slice(1).join("") };
+        return { checks, syndrome: syndromeVal, hasError, errorPosition, bits, word: corrected.slice(1).join(""), ...(uncorrectable ? { uncorrectable } : {}) };
     }
     private detectSecded(cleaned: string): DetectResult {
         const fullBits = cleaned.split("").map(Number);
@@ -251,6 +256,7 @@ export class HammingService {
         const corrected = [...full];
         let hasError = false;
         let doubleError = false;
+        let uncorrectable = false;
         let errorPosition = 0;
         let overallFlipped = false;
         if (syndromeVal === 0 && overallOk) {
@@ -264,6 +270,7 @@ export class HammingService {
             else {
                 hasError = true;
                 doubleError = true;
+                uncorrectable = true;
             }
         }
         else if (syndromeVal !== 0 && overallOk) {
@@ -300,6 +307,7 @@ export class HammingService {
             secded: true,
             doubleError,
             overallOk,
+            ...(uncorrectable ? { uncorrectable } : {}),
         };
     }
 }

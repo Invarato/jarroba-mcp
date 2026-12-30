@@ -33,6 +33,7 @@ export interface ArchNode {
     partitions?: number;
     fanout?: "split" | "all";
     hitRatio?: number;
+    onDown?: "bypass" | "fail";
     burst?: number;
     replicas?: number;
     readRatio?: number;

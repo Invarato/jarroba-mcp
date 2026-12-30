@@ -1,7 +1,7 @@
 import { planificar, type Algoritmo, type Proceso } from "../../src/app/services/planificacion.service";
 import { reemplazo, type AlgoritmoReemplazo, MAX_MARCOS, MAX_REFERENCIAS } from "../../src/app/services/reemplazo-paginas.service";
 import { seguridad, solicitud, deteccion, necesidad, MAX_PROCESOS_B, MAX_RECURSOS_B, type Recursos, type ResultadoRecorrido } from "../../src/app/services/interbloqueo.service";
-import { leerRegex, thompson, subconjuntos, minimizar, simular, type Automata, EPS, MAX_REGEX, } from "../../src/app/services/automatas.service";
+import { leerRegex, masComoUnion, thompson, subconjuntos, minimizar, simular, type Automata, EPS, MAX_REGEX, } from "../../src/app/services/automatas.service";
 import { leerGramatica, cyk, trocearPalabra, MAX_PALABRA } from "../../src/app/services/cyk.service";
 const WEB = "https://jarroba.com/tools/en";
 type Fallo = {
@@ -183,13 +183,15 @@ export function automataDeRegex(regex: string, palabras: string[] = []) {
         return { error: "The DFA would be too big for a worked example." };
     const min = minimizar(s.afd);
     const enlace = `${WEB}/automata?re=${encodeURIComponent(regex)}`;
+    const union = masComoUnion(regex);
     return {
         regex,
+        note: union ? `"+" was read as "one or more". If your source uses "+" for union, call again with ${union}` : undefined,
         nfa: { construction: "Thompson (Dragon book \u00A73.7.4)", ...tabla(t.afn) },
         dfa: { construction: "subset construction (Dragon book \u00A73.7.1); each DFA state is a set of NFA states", sets: Object.fromEntries(s.conjuntos.map(c => [c.nombre, c.estados.join(",") || "\u2205"])), ...tabla(s.afd) },
         minimalDfa: min ? { construction: "partition refinement", groups: min.final.map(g => g.join(",")), unreachableRemoved: min.inalcanzables.length ? min.inalcanzables : undefined, ...tabla(min.afd) } : undefined,
         words: palabras.length ? palabras.slice(0, 50).map(w => {
-            const sim = simular(t.afn, w === "\u03B5" || w === "" ? [] : [...w]);
+            const sim = simular(t.afn, w === "\u03B5" || w === "\u03BB" || w === "" ? [] : [...w]);
             return { word: w || "\u03B5", accepted: sim.acepta };
         }) : undefined,
         stepByStep: enlace + (palabras.length ? `&words=${encodeURIComponent(palabras.slice(0, 50).join(";"))}` : ""),

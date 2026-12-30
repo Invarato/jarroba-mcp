@@ -1,7 +1,7 @@
 import { Injectable } from "@angular/core";
 import { LogEvent, LogLevel } from "./log-parse.service";
 import { LogPattern } from "./log-patterns.service";
-import { DETECTORS, DEFAULT_ON_IDS } from "../shared/redact";
+import { DETECTORES_PROVEEDORES, DETECTORS, DEFAULT_ON_IDS, shannonEntropy } from "../shared/redact";
 export type LintSeverity = "danger" | "warn" | "info";
 export interface LintFinding {
     id: string;
@@ -45,7 +45,10 @@ export class LogLintService {
         const out: LintFinding[] = [];
         const n = events.length;
         const ids = new Set(opts.detectorIds ?? DEFAULT_ON_IDS);
-        const dets = DETECTORS.filter(d => ids.has(d.id));
+        const dets = [...DETECTORS.filter(d => ids.has(d.id)), ...(opts.detectorIds ? [] : DETECTORES_PROVEEDORES)];
+        const palabras = [...new Set(dets.flatMap(d => d.keywords ?? []))];
+        const hayClave = palabras.length ? new RegExp(palabras.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i") : null;
+        const sinClave = dets.filter(d => !d.keywords);
         const porEntidad = new Map<string, {
             count: number;
             at: number;
@@ -53,12 +56,17 @@ export class LogLintService {
         }>();
         for (let i = 0; i < n; i++) {
             const texto = events[i].raw;
-            for (const d of dets) {
+            const bajo = hayClave?.test(texto) ? texto.toLowerCase() : "";
+            for (const d of bajo ? dets : sinClave) {
+                if (d.keywords && !d.keywords.some(k => bajo.includes(k)))
+                    continue;
                 d.regex.lastIndex = 0;
                 const m = d.regex.exec(texto);
                 if (!m)
                     continue;
                 if (d.validate && !d.validate(m[0]))
+                    continue;
+                if (d.entropyMin != null && shannonEntropy(m[d.group ?? 0] ?? m[0]) < d.entropyMin)
                     continue;
                 const prev = porEntidad.get(d.id);
                 if (prev)

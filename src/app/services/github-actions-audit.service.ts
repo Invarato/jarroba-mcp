@@ -4,7 +4,7 @@ import { DETECTORS } from "../shared/redact/detectors";
 import { imagenSinVersion } from "./k8s-fiabilidad";
 export type Gravedad = "critico" | "alto" | "aviso" | "info";
 export type Confianza = "estructural" | "indicio";
-export type ReglaAccion = "inyeccion-comando" | "inyeccion-script" | "pwn-request" | "accion-sin-pin" | "secreto-literal" | "permisos-totales" | "pipe-a-shell" | "host-sospechoso" | "yaml-invalido" | "checkout-credenciales" | "workflow-run-inseguro" | "github-env-inseguro" | "secretos-heredados" | "secretos-volcados" | "sin-permisos" | "condicion-bot" | "comandos-inseguros" | "imagen-sin-pin" | "condicion-siempre-cierta" | "contains-cadena" | "cache-en-publicacion" | "ofuscacion" | "publicacion-con-token" | "dependabot-ejecucion" | "dependabot-sin-cooldown";
+export type ReglaAccion = "inyeccion-comando" | "inyeccion-script" | "pwn-request" | "accion-sin-pin" | "secreto-literal" | "permisos-totales" | "pipe-a-shell" | "host-sospechoso" | "yaml-invalido" | "yaml-herencia" | "checkout-credenciales" | "workflow-run-inseguro" | "github-env-inseguro" | "secretos-heredados" | "secretos-volcados" | "sin-permisos" | "condicion-bot" | "comandos-inseguros" | "imagen-sin-pin" | "condicion-siempre-cierta" | "contains-cadena" | "cache-en-publicacion" | "ofuscacion" | "publicacion-con-token" | "dependabot-ejecucion" | "dependabot-sin-cooldown" | "checkout-pr-inseguro";
 export interface HallazgoAccion {
     regla: ReglaAccion;
     gravedad: Gravedad;
@@ -47,8 +47,32 @@ function triggersDe(on: unknown): Set<string> {
     return new Set();
 }
 const SUFIJO_NO_FIABLE = "(?:body|default_branch|email|head_ref|label|message|name|page_name|ref|title)";
-const CONTEXTO_NO_FIABLE = new RegExp(`\\$\\{\\{\\s*(github\\.(?:event\\.[\\w.\\[\\]]*\\.${SUFIJO_NO_FIABLE}|head_ref))\\s*\\}\\}`, "g");
-const REF_DE_FORK = /\$\{\{\s*github\.event\.pull_request\.head\.(sha|ref)\s*\}\}|refs\/pull\/\$\{\{\s*github\.event\.(pull_request|issue\.pull_request)\.number\s*\}\}\/merge/;
+const CONTEXTO_NO_FIABLE = new RegExp(`github\\.(?:event\\.[\\w.\\[\\]*-]*\\.${SUFIJO_NO_FIABLE}|event\\.workflow_run\\.head_branch|head_ref)(?![\\w.\\[-])`);
+const EVENTO_VOLCADO = /toJSON\(\s*(github(?:\.event(?:\.(?!(?:number|action|before|after|inputs|repository|organization|installation|sender|schedule|client_payload)\b)\w+)?)?)\s*\)/i;
+function contextosNoFiables(texto: string): {
+    expresion: string;
+    contexto: string;
+}[] {
+    const out: {
+        expresion: string;
+        contexto: string;
+    }[] = [];
+    const op = `(?:'[^']*'|[\\w.\\[\\]*-]+)`;
+    const comparacion = new RegExp(`${op}\\s*(?:==|!=|<=?|>=?)\\s*${op}`, "g");
+    for (const m of texto.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
+        const e = m[1].replace(/\[\s*'([\w-]+)'\s*\]/g, ".$1")
+            .replace(/\b(?:contains|startsWith|endsWith|hashFiles)\((?:[^()']|'[^']*'|\([^()]*\))*\)/gi, " true ")
+            .replace(comparacion, " true ")
+            .replace(/'[^']*'/g, "''");
+        const contexto = CONTEXTO_NO_FIABLE.exec(e)?.[0] ?? EVENTO_VOLCADO.exec(e)?.[1];
+        if (contexto)
+            out.push({ expresion: m[0], contexto });
+    }
+    return out;
+}
+const REF_DE_FORK = /github\.event\.pull_request\.(?:head\.(?:sha|ref|repo\.full_name)|merge_commit_sha)\b|refs\/pull\//;
+const traePrPorComando = (run: string): boolean => /\bgh\s+pr\s+checkout\b/.test(run)
+    || (/\bpull\/.+?\/(?:head|merge)\b/.test(run) && /\bgit\s+(?:checkout|switch|merge|reset|pull)\b/.test(run));
 const SECRETOS = DETECTORS.filter(d => d.category === "secret");
 const CLAVE_CREDENCIAL = /(token|secret|password|passwd|api[-_]?key|auth|credential)/i;
 function pareceSecreto(clave: string, valor: string): boolean {
@@ -93,8 +117,8 @@ function revisarComandoPeligroso(texto: string, emitir: Emitir, linea: number, j
     }
 }
 function revisarInterpolaciones(texto: string, regla: "inyeccion-comando" | "inyeccion-script", contenido: string, cursor: Map<string, number>, emitir: Emitir, job?: string): void {
-    for (const m of texto.matchAll(CONTEXTO_NO_FIABLE)) {
-        emitir({ regla, gravedad: "critico", confianza: "estructural", linea: lineaDe(contenido, m[0], cursor), fragmento: recorta(m[0]), job, datos: { contexto: m[1] } });
+    for (const { expresion, contexto } of contextosNoFiables(texto)) {
+        emitir({ regla, gravedad: "critico", confianza: "estructural", linea: lineaDe(contenido, expresion, cursor), fragmento: recorta(expresion), job, datos: { contexto } });
     }
 }
 function revisarEnvOWith(mapa: unknown, contenido: string, cursor: Map<string, number>, emitir: Emitir, job?: string): void {
@@ -210,6 +234,12 @@ function auditarDependabot(ruta: string, contenido: string, doc: Record<string, 
     }
     return hallazgos;
 }
+function tieneHerencia(v: unknown, vistos = new Set<unknown>()): boolean {
+    if (!v || typeof v !== "object" || vistos.has(v))
+        return false;
+    vistos.add(v);
+    return Object.entries(v).some(([k, x]) => (k === "<<" && !Array.isArray(v)) || tieneHerencia(x, vistos));
+}
 function auditarWorkflow(ruta: string, contenido: string): HallazgoAccion[] {
     const hallazgos: HallazgoAccion[] = [];
     const emitir: Emitir = h => hallazgos.push({ ...h, fichero: ruta });
@@ -226,13 +256,17 @@ function auditarWorkflow(ruta: string, contenido: string): HallazgoAccion[] {
         return hallazgos;
     if (esRutaDeDependabot(ruta) || (Array.isArray(doc["updates"]) && doc["jobs"] === undefined))
         return auditarDependabot(ruta, contenido, doc);
-    const wf = doc as Workflow;
+    const compuesta = esObj(doc["runs"]) && Array.isArray(doc["runs"]["steps"]) && doc["jobs"] === undefined;
+    const wf = (compuesta ? { permissions: {}, jobs: { runs: { steps: (doc["runs"] as Record<string, unknown>)["steps"] } } } : doc) as Workflow;
+    if (tieneHerencia(doc)) {
+        emitir({ regla: "yaml-herencia", gravedad: "aviso", confianza: "estructural", linea: Math.max(1, contenido.split("\n").findIndex(l => /^[\s-]*<<\s*:/.test(l)) + 1), fragmento: "<<:" });
+    }
     const triggers = triggersDe(wf.on);
     const conPullRequestTarget = triggers.has("pull_request_target");
     const permisosGlobales = cadena(wf.permissions);
-    if (permisosGlobales === "write-all") {
-        emitir({ regla: "permisos-totales", gravedad: "alto", confianza: "estructural", linea: lineaDe(contenido, "write-all", cursor), fragmento: "permissions: write-all" });
-    }
+    const permisosTotales = (job?: string) => emitir({ regla: "permisos-totales", gravedad: "alto", confianza: "estructural", linea: lineaDe(contenido, "write-all", cursor), fragmento: "permissions: write-all", ...(job ? { job } : {}) });
+    if (permisosGlobales === "write-all")
+        permisosTotales();
     const jobs = esObj(wf.jobs) ? wf.jobs : {};
     const cursorZ = new Map<string, number>();
     const disparadorPeligroso = ["pull_request_target", "workflow_run", "issue_comment"].find(t => triggers.has(t));
@@ -266,11 +300,20 @@ function auditarWorkflow(ruta: string, contenido: string): HallazgoAccion[] {
             emitir({ regla: "condicion-bot", gravedad: disparadorPeligroso ? "alto" : "aviso", confianza: "estructural", linea: lineaDe(contenido, b[0], cursorZ), fragmento: recorta(b[0]), job, ...(disparadorPeligroso ? { datos: { disparador: disparadorPeligroso } } : {}) });
         }
     };
+    const sinPin = (usa: string, job: string) => {
+        const m = /^([^@\s]+)@([^\s]+)$/.exec(usa);
+        if (m && !/^[0-9a-f]{40}$/i.test(m[2]) && !usa.startsWith("./") && !usa.startsWith("docker://")) {
+            emitir({ regla: "accion-sin-pin", gravedad: "aviso", confianza: "estructural", linea: lineaDe(contenido, usa, cursor), fragmento: usa, job, datos: { accion: m[1], ref: m[2] } });
+        }
+    };
     for (const [nombreJob, jobRaw] of Object.entries(jobs)) {
         if (!esObj(jobRaw))
             continue;
         const job = jobRaw as Job;
         const steps = listaSteps(job.steps);
+        if (cadena(job.permissions) === "write-all")
+            permisosTotales(nombreJob);
+        sinPin(cadena(job.uses), nombreJob);
         if (cadena(job.uses) && cadena(job.secrets) === "inherit") {
             emitir({ regla: "secretos-heredados", gravedad: "aviso", confianza: "estructural", linea: lineaDe(contenido, "secrets: inherit", cursorZ), fragmento: "secrets: inherit", job: nombreJob });
         }
@@ -283,6 +326,9 @@ function auditarWorkflow(ruta: string, contenido: string): HallazgoAccion[] {
         if (esObj(job.services))
             for (const sv of Object.values(job.services))
                 imagenes.push(imagenDe(sv));
+        for (const s of steps)
+            if (cadena(s.uses).startsWith("docker://"))
+                imagenes.push(cadena(s.uses).slice("docker://".length));
         for (const img of imagenes) {
             if (img && !/\$\{\{/.test(img) && imagenSinVersion(img)) {
                 emitir({ regla: "imagen-sin-pin", gravedad: "aviso", confianza: "estructural", linea: lineaDe(contenido, img, cursorZ), fragmento: img, job: nombreJob });
@@ -301,6 +347,10 @@ function auditarWorkflow(ruta: string, contenido: string): HallazgoAccion[] {
             const conWith = esObj(s.with) ? (s.with as Record<string, unknown>) : {};
             if (/^actions\/checkout(@|$)/.test(usa) && conWith["persist-credentials"] !== false && conWith["persist-credentials"] !== "false") {
                 emitir({ regla: "checkout-credenciales", gravedad: subeArtefactos ? "aviso" : "info", confianza: "estructural", linea: lineaDe(contenido, usa, cursorZ), fragmento: usa, job: nombreJob });
+            }
+            if (/^actions\/checkout(@|$)/.test(usa) && verdadero(conWith["allow-unsafe-pr-checkout"])) {
+                const priv = triggers.has("pull_request_target") ? "pull_request_target" : triggers.has("workflow_run") ? "workflow_run" : "";
+                emitir({ regla: "checkout-pr-inseguro", gravedad: priv ? "alto" : "aviso", confianza: "estructural", linea: lineaDe(contenido, "allow-unsafe-pr-checkout", cursorZ), fragmento: "allow-unsafe-pr-checkout: true", job: nombreJob, datos: { disparador: priv } });
             }
             if (/^actions\/checkout(@|$)/.test(usa) && /github\.event\.workflow_run\.head_/.test(JSON.stringify(conWith)))
                 traeCodigoDelRun = true;
@@ -322,10 +372,9 @@ function auditarWorkflow(ruta: string, contenido: string): HallazgoAccion[] {
             const conFork = REF_DE_FORK.test(JSON.stringify(s.with ?? {}));
             if (/^actions\/checkout(@|$)/.test(usa) && conFork)
                 hayCheckoutDeFork = true;
-            const m = /^([^@\s]+)@([^\s]+)$/.exec(usa);
-            if (m && !/^[0-9a-f]{40}$/i.test(m[2]) && !usa.startsWith("./") && !usa.startsWith("docker://")) {
-                emitir({ regla: "accion-sin-pin", gravedad: "aviso", confianza: "estructural", linea: lineaDe(contenido, usa, cursor), fragmento: usa, job: nombreJob, datos: { accion: m[1], ref: m[2] } });
-            }
+            if (traePrPorComando(cadena(s.run)))
+                hayCheckoutDeFork = true;
+            sinPin(usa, nombreJob);
             inseguro(s.env, nombreJob);
             revisarIf(s.if, nombreJob);
             const rutaUses = usa.split("@")[0];
@@ -351,13 +400,14 @@ function auditarWorkflow(ruta: string, contenido: string): HallazgoAccion[] {
                     revisarInterpolaciones(script, "inyeccion-script", contenido, cursor, emitir, nombreJob);
             }
         }
-        if (conPullRequestTarget && hayCheckoutDeFork) {
+        const disparadorPwn = conPullRequestTarget ? "pull_request_target" : triggers.has("issue_comment") ? "issue_comment" : null;
+        if (disparadorPwn && hayCheckoutDeFork) {
             emitir({
                 regla: "pwn-request",
-                gravedad: "critico",
+                gravedad: conPullRequestTarget ? "critico" : "alto",
                 confianza: "estructural",
-                linea: lineaDe(contenido, "pull_request_target", cursor),
-                fragmento: "pull_request_target",
+                linea: lineaDe(contenido, disparadorPwn, cursor),
+                fragmento: disparadorPwn,
                 job: nombreJob,
             });
         }

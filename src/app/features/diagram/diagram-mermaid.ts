@@ -2,6 +2,7 @@ import { ShapeKind, SHAPE_SIZES } from "./diagram-shapes";
 import { SHAPE_PARAM_KEYS } from "./diagram-shapes";
 import type { DiagramTimeline } from "./diagram-timeline";
 import { ChartSpec } from "./diagram-charts";
+import { desenvuelveMermaid } from "./diagram-mermaid-texto";
 export interface ImportNode {
     id: string;
     kind: ShapeKind;
@@ -70,7 +71,7 @@ const EXPORT_WRAP: Record<ShapeKind, [
     callout: ["[", "]"],
     actor: ["[", "]"],
     cross: ["[", "]"],
-    process: ["[", "]"],
+    process: ["[[", "]]"],
     icon: ["[", "]"],
     image: ["[", "]"],
     chart: ["[", "]"],
@@ -80,26 +81,63 @@ const EXPORT_WRAP: Record<ShapeKind, [
 function mermaidExportable(n: {
     kind: ShapeKind;
     text: string;
-}): boolean {
-    return !!(n.text ?? "").trim() && n.kind !== "chart" && n.kind !== "image" && n.kind !== "line" && n.kind !== "ink";
+}, unida: boolean): boolean {
+    if (n.kind === "chart" || n.kind === "image" || n.kind === "line" || n.kind === "ink")
+        return false;
+    return !!(n.text ?? "").trim() || (unida && n.kind !== "text");
 }
-export function exportMermaid(nodes: Array<{
+const unidas = (edges: MermaidExportEdge[]): Set<string> => new Set(edges.flatMap(e => [e.fromId, e.toId]));
+export interface MermaidExportNode {
     id: string;
     kind: ShapeKind;
     text: string;
-}>, edges: Array<{
+    x?: number;
+    y?: number;
+    w?: number;
+    h?: number;
+}
+export interface MermaidExportEdge {
     fromId: string;
     toId: string;
     label?: string;
-}>): string {
-    const drawable = nodes.filter(mermaidExportable);
-    const keep = new Set(drawable.map(n => n.id));
+    arrows?: "none" | "start" | "end" | "both";
+    head?: string;
+    dash?: string;
+    dashPattern?: string;
+    width?: number;
+}
+export function mermaidOmitted(nodes: MermaidExportNode[], edges: MermaidExportEdge[]): number { const u = unidas(edges); return nodes.filter(n => n.kind !== "container" && !mermaidExportable(n, u.has(n.id))).length; }
+const RESERVADAS = new Set(["end", "graph", "flowchart", "subgraph", "style", "linkstyle", "classdef", "class", "click", "default", "direction", "href", "call", "interpolate", "accTitle", "accDescr"].map(x => x.toLowerCase()));
+function mermaidQuoted(t: string): string {
+    const e = t.trim().replace(/[#&"<>`]/g, c => ({ "#": "#35;", "&": "#amp;", "\"": "#quot;", "<": "#lt;", ">": "#gt;", "`": "#96;" })[c]!);
+    return `"${e.replace(/\r?\n/g, "<br/>") || " "}"`;
+}
+export function exportMermaid(nodes: MermaidExportNode[], edges: MermaidExportEdge[]): string {
+    const conSitio = (n: MermaidExportNode): n is Required<MermaidExportNode> => n.x != null && n.y != null && n.w != null && n.h != null;
+    const conts = nodes.filter(conSitio).filter(n => n.kind === "container").sort((a, b) => a.w * a.h - b.w * b.h);
+    const padre = new Map<string, string>();
+    for (const n of nodes) {
+        if (!conSitio(n))
+            continue;
+        const c = conts.find(q => q.id !== n.id && Math.abs(n.x - q.x) <= q.w / 2 && Math.abs(n.y - q.y) <= q.h / 2 && (n.kind !== "container" || q.w * q.h > n.w * n.h));
+        if (c)
+            padre.set(n.id, c.id);
+    }
+    const conectadas = unidas(edges), vale = (n: MermaidExportNode): boolean => mermaidExportable(n, conectadas.has(n.id));
+    const hijos = new Map<string | undefined, MermaidExportNode[]>();
+    for (const n of nodes)
+        if (vale(n) || n.kind === "container") {
+            const p = padre.get(n.id);
+            (hijos.get(p) ?? hijos.set(p, []).get(p)!).push(n);
+        }
     const idMap = new Map<string, string>();
     const used = new Set<string>();
     const safeId = (raw: string): string => {
         if (idMap.has(raw))
             return idMap.get(raw)!;
         let base = raw.replace(/[^A-Za-z0-9_]/g, "_").replace(/^(\d)/, "n$1") || "n";
+        if (RESERVADAS.has(base.toLowerCase()))
+            base = `n_${base}`;
         let id = base, k = 1;
         while (used.has(id))
             id = `${base}_${k++}`;
@@ -107,46 +145,73 @@ export function exportMermaid(nodes: Array<{
         idMap.set(raw, id);
         return id;
     };
-    const q = (t: string) => `"${(t || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/\n/g, " ")}"`;
-    const lines = ["graph TD"];
-    for (const n of drawable) {
-        const [o, c] = EXPORT_WRAP[n.kind] ?? ["[", "]"];
-        lines.push(`  ${safeId(n.id)}${o}${q(n.text)}${c}`);
-    }
+    const puestos = new Set<string>(), lines = [`flowchart ${sentido(nodes, edges)}`];
+    const escribe = (p: string | undefined, sangria: string): void => {
+        for (const n of hijos.get(p) ?? []) {
+            if (n.kind === "container" && hijos.get(n.id)?.length) {
+                lines.push(`${sangria}subgraph ${safeId(n.id)}[${mermaidQuoted(n.text ?? "")}]`);
+                puestos.add(n.id);
+                escribe(n.id, sangria + "  ");
+                lines.push(`${sangria}end`);
+            }
+            else if (vale(n)) {
+                const [o, c] = EXPORT_WRAP[n.kind] ?? ["[", "]"];
+                lines.push(`${sangria}${safeId(n.id)}${o}${mermaidQuoted(n.text)}${c}`);
+                puestos.add(n.id);
+            }
+        }
+    };
+    escribe(undefined, "  ");
     for (const e of edges) {
-        if (!keep.has(e.fromId) || !keep.has(e.toId))
+        if (!puestos.has(e.fromId) || !puestos.has(e.toId))
             continue;
-        const lbl = e.label ? `|${e.label.replace(/\|/g, " ")}|` : "";
-        lines.push(`  ${safeId(e.fromId)} -->${lbl} ${safeId(e.toId)}`);
+        const al = e.arrows === "start" ? [e.toId, e.fromId] : [e.fromId, e.toId];
+        const lbl = e.label?.trim() ? `|${mermaidQuoted(e.label)}|` : "";
+        lines.push(`  ${safeId(al[0])} ${flecha(e)}${lbl} ${safeId(al[1])}`);
     }
     return lines.join("\n");
 }
+function flecha(e: MermaidExportEdge): string {
+    const dashed = !!e.dashPattern || (!!e.dash && e.dash !== "solid"), thick = !dashed && (e.width ?? 2) >= 4;
+    const [ini, fin] = e.head === "circle" ? ["o", "o"] : ["<", ">"], cuerpo = dashed ? "-.-" : thick ? "==" : "--";
+    if (e.arrows === "none")
+        return dashed ? "-.-" : thick ? "===" : "---";
+    return `${e.arrows === "both" ? ini : ""}${cuerpo}${fin}`;
+}
+function sentido(nodes: MermaidExportNode[], edges: MermaidExportEdge[]): "TD" | "BT" | "LR" | "RL" {
+    const por = new Map(nodes.map(n => [n.id, n]));
+    let h = 0, v = 0, dx = 0, dy = 0;
+    for (const e of edges) {
+        const a = por.get(e.fromId), b = por.get(e.toId);
+        if (a?.x == null || a.y == null || b?.x == null || b.y == null)
+            continue;
+        const s = e.arrows === "start" ? -1 : 1, x = (b.x - a.x) * s, y = (b.y - a.y) * s;
+        if (Math.abs(x) > Math.abs(y)) {
+            h++;
+            dx += Math.sign(x);
+        }
+        else {
+            v++;
+            dy += Math.sign(y);
+        }
+    }
+    return h > v ? (dx < 0 ? "RL" : "LR") : dy < 0 ? "BT" : "TD";
+}
 const LAYER_GAP = 130, NODE_GAP = 60;
-export function importMermaid(text: string): {
+export function importMermaidChart(text: string): {
     result?: ImportResult;
     error?: MermaidError;
 } {
-    const clean = stripComments(text).trim();
+    const code = desenvuelveMermaid(text).codigo, front = /^\s*---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(code);
+    const clean = stripComments(front ? code.slice(front[0].length) : code).trim();
     if (!clean)
         return { error: "empty" };
     const first = clean.split(/\s+/)[0].toLowerCase();
-    if (first === "graph" || first === "flowchart")
-        return parseFlowchart(clean);
-    if (first === "statediagram" || first === "statediagram-v2")
-        return parseGraphLike(clean, "state");
-    if (first === "erdiagram")
-        return parseGraphLike(clean, "er");
-    if (first === "classdiagram")
-        return parseGraphLike(clean, "class");
-    if (first === "sequencediagram")
-        return parseSequence(clean);
-    if (first === "quadrantchart")
-        return parseQuadrant(clean);
-    if (first === "pie")
-        return parsePie(clean);
-    if (first === "xychart-beta" || first === "xychart")
-        return parseXychart(clean);
-    return { error: "unsupported" };
+    const r = first === "quadrantchart" ? parseQuadrant(clean) : first === "pie" ? parsePie(clean) : first === "xychart-beta" || first === "xychart" ? parseXychart(clean) : { error: "unsupported" as const };
+    const chart = r.result?.nodes[0].chart, title = front && /^title:\s*(.+)$/m.exec(front[1])?.[1];
+    if (chart && title && !chart.title)
+        chart.title = unq(title);
+    return r;
 }
 const unq = (s: string) => s.trim().replace(/^["']|["']$/g, "").trim();
 function parseQuadrant(clean: string): {
@@ -295,330 +360,6 @@ function splitList(s: string): string[] {
 }
 function stripComments(text: string): string {
     return text.split("\n").map(l => l.replace(/%%.*$/, "")).join("\n");
-}
-const SHAPE_WRAPS: Array<{
-    open: string;
-    close: string;
-    kind: ShapeKind;
-}> = [
-    { open: "([", close: "])", kind: "round" },
-    { open: "[[", close: "]]", kind: "rect" },
-    { open: "[(", close: ")]", kind: "cylinder" },
-    { open: "((", close: "))", kind: "ellipse" },
-    { open: "{{", close: "}}", kind: "hexagon" },
-    { open: "[/", close: "/]", kind: "parallelogram" },
-    { open: "[\\", close: "\\]", kind: "parallelogram" },
-    { open: ">", close: "]", kind: "note" },
-    { open: "[", close: "]", kind: "rect" },
-    { open: "(", close: ")", kind: "round" },
-    { open: "{", close: "}", kind: "diamond" },
-];
-function parseFlowchart(clean: string): {
-    result?: ImportResult;
-    error?: MermaidError;
-} {
-    const lines = clean.split("\n");
-    const header = lines.shift() ?? "";
-    const dirMatch = /^(?:graph|flowchart)\s+(TB|TD|BT|LR|RL)?/i.exec(header);
-    const dir = (dirMatch?.[1] ?? "TD").toUpperCase();
-    const nodes = new Map<string, ImportNode>();
-    const edges: ImportEdge[] = [];
-    let eSeq = 0;
-    const ensure = (id: string, kind?: ShapeKind, text?: string): ImportNode => {
-        let n = nodes.get(id);
-        if (!n) {
-            const s = SHAPE_SIZES[kind ?? "rect"];
-            n = { id, kind: kind ?? "rect", x: 0, y: 0, w: s.w, h: s.h, text: text ?? id };
-            nodes.set(id, n);
-        }
-        else {
-            if (kind) {
-                n.kind = kind;
-                const s = SHAPE_SIZES[kind];
-                n.w = s.w;
-                n.h = s.h;
-            }
-            if (text != null)
-                n.text = text;
-        }
-        return n;
-    };
-    const statements = splitStatements(lines.join("\n"));
-    for (const stmt of statements) {
-        if (/^(subgraph|end|direction|classDef|class|style|linkStyle|click)\b/i.test(stmt))
-            continue;
-        parseChain(stmt, ensure, edges, () => `m${++eSeq}`);
-    }
-    if (!nodes.size)
-        return { error: "unparsable" };
-    layeredLayout([...nodes.values()], edges, dir);
-    const [fromP, toP] = dir === "LR" ? ["e", "w"] : dir === "RL" ? ["w", "e"] : dir === "BT" ? ["n", "s"] : ["s", "n"];
-    for (const e of edges) {
-        e.fromPort = fromP;
-        e.toPort = toP;
-    }
-    return { result: { nodes: [...nodes.values()], edges } };
-}
-function parseChain(s: string, ensure: (id: string, k?: ShapeKind, t?: string) => ImportNode, edges: ImportEdge[], nextId: () => string): void {
-    let i = 0, prev: string | null = null;
-    let pending: {
-        label?: string;
-    } | null = null;
-    while (i < s.length) {
-        while (i < s.length && /\s/.test(s[i]))
-            i++;
-        if (i >= s.length)
-            break;
-        const node = matchNode(s, i);
-        if (node) {
-            ensure(node.id, node.kind, node.text);
-            if (prev !== null && pending)
-                edges.push({ id: nextId(), fromId: prev, fromPort: "s", toId: node.id, toPort: "n", label: pending.label, style: "orthogonal" });
-            prev = node.id;
-            pending = null;
-            i = node.end;
-            continue;
-        }
-        const edge = matchEdge(s, i);
-        if (edge) {
-            pending = { label: edge.label };
-            i = edge.end;
-            continue;
-        }
-        i++;
-    }
-}
-function matchNode(s: string, i: number): {
-    id: string;
-    kind?: ShapeKind;
-    text?: string;
-    end: number;
-} | null {
-    const idM = /^[A-Za-z0-9_À-￿]+/.exec(s.slice(i));
-    if (!idM)
-        return null;
-    const id = idM[0];
-    const j = i + id.length;
-    for (const wrap of SHAPE_WRAPS) {
-        if (s.startsWith(wrap.open, j)) {
-            const contentStart = j + wrap.open.length;
-            if (s[contentStart] === "\"") {
-                const qEnd = s.indexOf("\"", contentStart + 1);
-                if (qEnd >= 0 && s.startsWith(wrap.close, qEnd + 1)) {
-                    return { id, kind: wrap.kind, text: decodeEntities(s.slice(contentStart + 1, qEnd)), end: qEnd + 1 + wrap.close.length };
-                }
-            }
-            const close = s.indexOf(wrap.close, contentStart);
-            if (close >= 0) {
-                const text = s.slice(contentStart, close).trim().replace(/^["']|["']$/g, "");
-                return { id, kind: wrap.kind, text: decodeEntities(text), end: close + wrap.close.length };
-            }
-        }
-    }
-    return { id, end: j };
-}
-function decodeEntities(t: string): string {
-    return t.replace(/&quot;/g, "\"").replace(/&amp;/g, "&");
-}
-function splitStatements(src: string): string[] {
-    const out: string[] = [];
-    let cur = "", inQuote = false;
-    for (const ch of src) {
-        if (ch === "\"") {
-            inQuote = !inQuote;
-            cur += ch;
-            continue;
-        }
-        if (!inQuote && (ch === "\n" || ch === ";")) {
-            const t = cur.trim();
-            if (t)
-                out.push(t);
-            cur = "";
-            continue;
-        }
-        cur += ch;
-    }
-    const t = cur.trim();
-    if (t)
-        out.push(t);
-    return out;
-}
-function matchEdge(s: string, i: number): {
-    label?: string;
-    end: number;
-} | null {
-    const rest = s.slice(i);
-    const labelled = /^(-{2,3}|-\.-?|={2,3})\s*([^-=>|][^>|]*?)\s*(-{1,2}>|-{3}|-\.->|={1,2}>|={3})/.exec(rest);
-    if (labelled && labelled[2])
-        return { label: labelled[2].trim(), end: i + labelled[0].length };
-    const m = /^(<?-{2,3}>?|-\.->?|={2,3}>?|--[ox]|[ox]--[ox]|x--x|o--o)/.exec(rest);
-    if (m) {
-        let end = i + m[0].length;
-        let label: string | undefined;
-        const lbl = /^\s*\|([^|]*)\|/.exec(s.slice(end));
-        if (lbl) {
-            label = lbl[1].trim();
-            end += lbl[0].length;
-        }
-        return { label, end };
-    }
-    return null;
-}
-function parseSequence(clean: string): {
-    result?: ImportResult;
-    error?: MermaidError;
-} {
-    const lines = clean.split("\n");
-    lines.shift();
-    const cols = new Map<string, number>();
-    const label = new Map<string, string>();
-    const ensure = (id: string, text?: string) => { if (!cols.has(id))
-        cols.set(id, cols.size); if (text)
-        label.set(id, text); };
-    const msgs: Array<{
-        from: string;
-        to: string;
-        text: string;
-    }> = [];
-    const partRe = /^(?:participant|actor)\s+(\w+)(?:\s+as\s+(.+))?$/;
-    const msgRe = /^(\w+)\s*(?:-{1,2}>>?|-{1,2}x|-\)|--?>)\s*(\w+)\s*:\s*(.+)$/;
-    for (const raw of lines) {
-        const line = raw.trim();
-        if (!line)
-            continue;
-        let m = partRe.exec(line);
-        if (m) {
-            ensure(m[1], m[2]?.trim());
-            continue;
-        }
-        m = msgRe.exec(line);
-        if (m) {
-            ensure(m[1]);
-            ensure(m[2]);
-            msgs.push({ from: m[1], to: m[2], text: m[3].trim() });
-        }
-    }
-    if (!cols.size)
-        return { error: "unparsable" };
-    const COL = 190, TOP = 40, Y0 = 130, GAP = 56;
-    const bottom = Y0 + Math.max(msgs.length - 1, 0) * GAP + 30;
-    const colX = (name: string) => 140 + cols.get(name)! * COL;
-    const nodes: ImportNode[] = [];
-    const edges: ImportEdge[] = [];
-    for (const [name, i] of cols) {
-        const x = 140 + i * COL;
-        nodes.push({ id: `act_${name}`, kind: "rect", x, y: TOP, w: 120, h: 44, text: label.get(name) ?? name });
-        nodes.push({ id: `life_${name}`, kind: "rect", x, y: (TOP + 22 + bottom) / 2, w: 4, h: bottom - (TOP + 22), text: "", fill: "#eceff1", noPorts: true });
-    }
-    msgs.forEach((mg, i) => {
-        const y = Y0 + i * GAP;
-        const af = `mf${i}`, at = `mt${i}`;
-        nodes.push({ id: af, kind: "text", x: colX(mg.from), y, w: 2, h: 2, text: "", noPorts: true });
-        nodes.push({ id: at, kind: "text", x: colX(mg.to), y, w: 2, h: 2, text: "", noPorts: true });
-        edges.push({ id: `m${i}`, fromId: af, fromPort: "@auto", toId: at, toPort: "@auto", label: mg.text, style: "straight" });
-    });
-    return { result: { nodes, edges } };
-}
-type GraphKind = "state" | "er" | "class";
-function parseGraphLike(clean: string, type: GraphKind): {
-    result?: ImportResult;
-    error?: MermaidError;
-} {
-    const raw = clean.split("\n");
-    raw.shift();
-    const nodes = new Map<string, ImportNode>();
-    const edges: ImportEdge[] = [];
-    const baseKind: ShapeKind = type === "state" ? "round" : "rect";
-    let eSeq = 0;
-    const ensure = (id: string, text?: string, kind?: ShapeKind): ImportNode => {
-        let n = nodes.get(id);
-        if (!n) {
-            const s = SHAPE_SIZES[kind ?? baseKind];
-            n = { id, kind: kind ?? baseKind, x: 0, y: 0, w: s.w, h: s.h, text: text ?? id };
-            nodes.set(id, n);
-        }
-        else {
-            if (kind)
-                n.kind = kind;
-            if (text != null && (n.text === n.id || !n.text))
-                n.text = text;
-        }
-        return n;
-    };
-    const marker = (id: string): string => {
-        const key = id;
-        const n = ensure(key, "\u25CF", "ellipse");
-        n.w = 40;
-        n.h = 40;
-        return key;
-    };
-    const setBody = (id: string, title: string, members: string[]): void => {
-        const n = ensure(id);
-        const body = members.map(m => m.trim()).filter(Boolean);
-        n.text = body.length ? `${title}\n${body.join("\n")}` : title;
-        n.w = Math.max(n.w, 140);
-        n.h = Math.max(70, 30 + (body.length + 1) * 16);
-    };
-    const stmts: string[] = [];
-    for (let i = 0; i < raw.length; i++) {
-        const line = raw[i].trim();
-        if (!line)
-            continue;
-        if (line.includes("{") && !line.includes("}")) {
-            const buf = [line];
-            i++;
-            while (i < raw.length && !raw[i].includes("}")) {
-                buf.push(raw[i]);
-                i++;
-            }
-            if (i < raw.length)
-                buf.push(raw[i]);
-            stmts.push(buf.join("\n"));
-        }
-        else
-            stmts.push(line);
-    }
-    const relRe = /^(\[\*\]|"[^"]*"|\w+)\s*(?:"[^"]*"\s*)?([|}{o<>*.+\-]{2,})\s*(?:"[^"]*"\s*)?(\[\*\]|"[^"]*"|\w+)\s*(?::\s*(.+))?$/;
-    const idOf = (tok: string): string => tok === "[*]" ? "[*]" : tok.replace(/^"|"$/g, "");
-    for (const stmt of stmts) {
-        const block = /^(?:class\s+)?(\w+)\s*\{([\s\S]*)\}\s*$/.exec(stmt);
-        if (block) {
-            setBody(block[1], block[1], block[2].split(/[\n;]+/));
-            continue;
-        }
-        let m = /^state\s+"([^"]*)"\s+as\s+(\w+)/.exec(stmt);
-        if (m) {
-            ensure(m[2], m[1]);
-            continue;
-        }
-        m = /^(?:state|class)\s+(\w+)\s*$/.exec(stmt);
-        if (m) {
-            ensure(m[1]);
-            continue;
-        }
-        m = /^(\w+)\s*:\s*(.+)$/.exec(stmt);
-        if (m && type === "class" && !relRe.test(stmt)) {
-            const n = ensure(m[1]);
-            n.text = n.text === n.id ? `${m[1]}\n${m[2].trim()}` : `${n.text}\n${m[2].trim()}`;
-            n.h = Math.max(70, n.h + 16);
-            continue;
-        }
-        const r = relRe.exec(stmt);
-        if (r) {
-            const a = idOf(r[1]), b = idOf(r[3]), label = r[4]?.trim();
-            const from = a === "[*]" ? marker("__start") : (ensure(a), a);
-            const to = b === "[*]" ? marker("__end") : (ensure(b), b);
-            edges.push({ id: `m${++eSeq}`, fromId: from, fromPort: "s", toId: to, toPort: "n", label, style: "orthogonal" });
-        }
-    }
-    if (!nodes.size)
-        return { error: "unparsable" };
-    layeredLayout([...nodes.values()], edges, "TD");
-    for (const e of edges) {
-        e.fromPort = "s";
-        e.toPort = "n";
-    }
-    return { result: { nodes: [...nodes.values()], edges } };
 }
 export function layeredLayout(nodes: ImportNode[], edges: Array<{
     fromId: string;

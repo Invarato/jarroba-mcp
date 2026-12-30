@@ -9,6 +9,7 @@ export interface ParametrosCotizacion {
     norma: string;
     boe: string;
     basesMinimasDerivadas?: true;
+    provisional?: true;
     trabajador: {
         cc: number;
         desempleoIndefinido: number;
@@ -19,7 +20,7 @@ export interface ParametrosCotizacion {
         horasExtraResto: number;
     };
     baseMaxima: number;
-    basesMinimas: [
+    basesMinimas?: [
         number,
         number,
         number,
@@ -28,7 +29,7 @@ export interface ParametrosCotizacion {
         number,
         number
     ];
-    baseMinimaDiaria: number;
+    baseMinimaDiaria?: number;
     basesMinimasProvisionales?: [
         number,
         number,
@@ -57,6 +58,7 @@ export const COTIZACION: ParametrosCotizacion[] = [
     { desde: "2024-01-01", hasta: "2024-12-31", norma: "Orden PJC/51/2024", boe: "BOE-A-2024-1691", trabajador: { cc: 4.7, desempleoIndefinido: 1.55, desempleoTemporal: 1.6, fp: 0.1, mei: 0.12, horasExtraFuerzaMayor: 2, horasExtraResto: 4.7 }, baseMaxima: 4720.5, basesMinimas: [1847.4, 1532.1, 1332.9, 1323, 1323, 1323, 1323], baseMinimaDiaria: 44.1, basesMinimasProvisionales: [1759.5, 1459.2, 1269.3, 1260, 1260, 1260, 1260], },
     { desde: "2025-01-01", hasta: "2025-12-31", norma: "Orden PJC/178/2025", boe: "BOE-A-2025-3780", trabajador: { cc: 4.7, desempleoIndefinido: 1.55, desempleoTemporal: 1.6, fp: 0.1, mei: 0.13, horasExtraFuerzaMayor: 2, horasExtraResto: 4.7 }, baseMaxima: 4909.5, basesMinimas: [1929, 1599.6, 1391.7, 1381.2, 1381.2, 1381.2, 1381.2], baseMinimaDiaria: 46.04, solidaridad: [{ desde: 4909.51, trabajador: 0.15, empresa: 0.77 }, { desde: 5400.46, trabajador: 0.17, empresa: 0.83 }, { desde: 7364.26, trabajador: 0.19, empresa: 0.98 }], },
     { desde: "2026-01-01", hasta: "2026-12-31", norma: "Orden PJC/297/2026", boe: "BOE-A-2026-7296", trabajador: { cc: 4.7, desempleoIndefinido: 1.55, desempleoTemporal: 1.6, fp: 0.1, mei: 0.15, horasExtraFuerzaMayor: 2, horasExtraResto: 4.7 }, baseMaxima: 5101.2, basesMinimas: [1989.3, 1649.7, 1435.2, 1424.4, 1424.4, 1424.4, 1424.4], baseMinimaDiaria: 47.48, solidaridad: [{ desde: 5101.21, trabajador: 0.19, empresa: 0.96 }, { desde: 5611.33, trabajador: 0.21, empresa: 1.04 }, { desde: 7651.81, trabajador: 0.24, empresa: 1.22 }], },
+    { desde: "2027-01-01", hasta: "2027-12-31", norma: "RDL 46/2026, art. 3; LGSS, DT 42.\u00AA y 43.\u00AA", boe: "BOE-A-2026-26373", provisional: true, trabajador: { cc: 4.7, desempleoIndefinido: 1.55, desempleoTemporal: 1.6, fp: 0.1, mei: 0.17, horasExtraFuerzaMayor: 2, horasExtraResto: 4.7 }, baseMaxima: 5340.96, solidaridad: [{ desde: 5340.97, trabajador: 0.23, empresa: 1.15 }, { desde: 5875.07, trabajador: 0.25, empresa: 1.25 }, { desde: 8011.45, trabajador: 0.29, empresa: 1.46 }], },
 ];
 export function cotizacionPara(fecha: string): ParametrosCotizacion | null {
     return COTIZACION.find((p) => fecha >= p.desde && fecha <= p.hasta) ?? null;
@@ -100,7 +102,7 @@ export function cuotaSolidaridad(retribucion: number, p: ParametrosCotizacion, p
     return cuota;
 }
 export const EMPRESA = { cc: 23.6, desempleoIndefinido: 5.5, desempleoTemporal: 6.7, fp: 0.6, fogasa: 0.2, atEpSupuesto: 1.5 } as const;
-const MEI_EMPRESA: Record<number, number> = { 2023: 0.5, 2024: 0.58, 2025: 0.67, 2026: 0.75 };
+const MEI_EMPRESA: Record<number, number> = { 2023: 0.5, 2024: 0.58, 2025: 0.67, 2026: 0.75, 2027: 0.83 };
 export function meiEmpresa(fecha: string): number {
     return MEI_EMPRESA[+fecha.slice(0, 4)] ?? 0;
 }

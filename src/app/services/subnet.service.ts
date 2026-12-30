@@ -55,6 +55,9 @@ export function ipToInt(ip: string): number | null {
         return null;
     return ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
 }
+export function cerosDelante(input: string): boolean {
+    return !input.includes(":") && /(^|[^\d])0\d+/.test(input.trim().split(/[ /]/)[0]);
+}
 export function intToIp(n: number): string {
     return [24, 16, 8, 0].map(s => (n >>> s) & 255).join(".");
 }
@@ -72,11 +75,47 @@ export function maskToPrefix(mask: number): number | null {
 export function prefixToMask(prefix: number): number {
     return prefix === 0 ? 0 : (4294967295 << (32 - prefix)) >>> 0;
 }
-export function prefixForHosts(hosts: number): number | null {
+export type Entorno = "red" | "aws" | "azure" | "gcp";
+export const ENTORNOS: Record<Entorno, {
+    inicio: number;
+    fin: number;
+    min: number;
+    max: number;
+}> = {
+    red: { inicio: 1, fin: 1, min: 0, max: 30 },
+    aws: { inicio: 4, fin: 1, min: 16, max: 28 },
+    azure: { inicio: 4, fin: 1, min: 2, max: 29 },
+    gcp: { inicio: 2, fin: 2, min: 4, max: 29 },
+};
+export function esEntorno(x: unknown): x is Entorno { return typeof x === "string" && Object.hasOwn(ENTORNOS, x); }
+export function tamanoPermitido(prefix: number, entorno: Entorno): boolean {
+    return entorno === "red" || (prefix >= ENTORNOS[entorno].min && prefix <= ENTORNOS[entorno].max);
+}
+export function utiles(network: number, prefix: number, entorno: Entorno = "red"): {
+    first: number;
+    last: number;
+    usable: number;
+} {
+    const size = Math.pow(2, 32 - prefix);
+    if (entorno === "red" && prefix >= 31)
+        return { first: network, last: network + size - 1, usable: size };
+    const { inicio, fin } = ENTORNOS[entorno];
+    return { first: network + inicio, last: network + size - 1 - fin, usable: Math.max(0, size - inicio - fin) };
+}
+export function reservadas(network: string, prefix: number, entorno: Entorno): string[] {
+    const net = ipToInt(network), size = Math.pow(2, 32 - prefix);
+    const { inicio, fin } = ENTORNOS[entorno];
+    if (net === null || (entorno === "red" && prefix >= 31))
+        return [];
+    const pos = new Set([...Array.from({ length: inicio }, (_, i) => i), ...Array.from({ length: fin }, (_, i) => size - fin + i)]);
+    return [...pos].filter(i => i >= 0 && i < size).sort((a, b) => a - b).map(i => intToIp(net + i));
+}
+export function prefixForHosts(hosts: number, entorno: Entorno = "red"): number | null {
     if (hosts < 1)
         return null;
-    for (let p = 30; p >= 0; p--) {
-        if (Math.pow(2, 32 - p) - 2 >= hosts)
+    const { inicio, fin, min, max } = ENTORNOS[entorno];
+    for (let p = max; p >= min; p--) {
+        if (Math.pow(2, 32 - p) - inicio - fin >= hosts)
             return p;
     }
     return null;
@@ -167,9 +206,9 @@ export interface VlsmResult {
     totalAddresses: number;
     usedAddresses: number;
     freeAddresses: number;
-    error?: string;
+    error?: "no-fit" | "too-big";
 }
-export function vlsm(baseCidr: string, reqs: VlsmReq[]): VlsmResult | null {
+export function vlsm(baseCidr: string, reqs: VlsmReq[], entorno: Entorno = "red"): VlsmResult | null {
     const parsed = parseInput(baseCidr);
     if (!parsed)
         return null;
@@ -182,9 +221,13 @@ export function vlsm(baseCidr: string, reqs: VlsmReq[]): VlsmResult | null {
     const sorted = [...valid].sort((a, b) => b.hosts - a.hosts);
     const allocations: VlsmAlloc[] = [];
     let cursor = baseNet;
-    let error: string | undefined;
+    let error: VlsmResult["error"];
     for (const req of sorted) {
-        const prefix = prefixForHosts(req.hosts)!;
+        const prefix = prefixForHosts(req.hosts, entorno);
+        if (prefix === null) {
+            error = "too-big";
+            break;
+        }
         const size = Math.pow(2, 32 - prefix);
         const start = Math.ceil(cursor / size) * size;
         if (start + size > baseEnd) {
@@ -194,6 +237,7 @@ export function vlsm(baseCidr: string, reqs: VlsmReq[]): VlsmResult | null {
         const network = start >>> 0;
         const mask = prefixToMask(prefix);
         const bcast = (network | (~mask >>> 0)) >>> 0;
+        const u = utiles(network, prefix, entorno);
         allocations.push({
             name: req.name || "",
             hostsReq: req.hosts,
@@ -201,10 +245,10 @@ export function vlsm(baseCidr: string, reqs: VlsmReq[]): VlsmResult | null {
             prefix,
             network: intToIp(network),
             mask: intToIp(mask),
-            firstHost: intToIp(network + 1),
-            lastHost: intToIp(bcast - 1),
+            firstHost: intToIp(u.first),
+            lastHost: intToIp(u.last),
             broadcast: intToIp(bcast),
-            usableHosts: size - 2,
+            usableHosts: u.usable,
             totalHosts: size,
         });
         cursor = start + size;
@@ -334,7 +378,7 @@ export interface SplitResult {
     subnets: SimpleSubnet[];
 }
 const SPLIT_CAP = 4096;
-export function splitNetwork(cidr: string, newPrefix: number): SplitResult | null {
+export function splitNetwork(cidr: string, newPrefix: number, entorno: Entorno = "red"): SplitResult | null {
     const parsed = parseInput(cidr);
     if (!parsed || newPrefix < parsed.prefix || newPrefix > 32)
         return null;
@@ -347,13 +391,14 @@ export function splitNetwork(cidr: string, newPrefix: number): SplitResult | nul
     for (let i = 0; i < n; i++) {
         const s = net + i * size;
         const b = s + size - 1;
+        const u = utiles(s, newPrefix, entorno);
         subnets.push({
             cidr: `${intToIp(s)}/${newPrefix}`,
             network: intToIp(s),
             broadcast: intToIp(b),
-            firstHost: intToIp(newPrefix >= 31 ? s : s + 1),
-            lastHost: intToIp(newPrefix >= 31 ? b : b - 1),
-            usableHosts: newPrefix >= 31 ? size : Math.max(0, size - 2),
+            firstHost: intToIp(u.first),
+            lastHost: intToIp(u.last),
+            usableHosts: u.usable,
         });
     }
     return { total, truncated: total > SPLIT_CAP, subnets };
@@ -452,7 +497,7 @@ export function compressIpv6(n: bigint): string {
     }
     return g.join(":");
 }
-export type TipoV6 = "noespecificada" | "loopback" | "v4mapeada" | "documentacion" | "multicast" | "linklocal" | "ula" | "global" | "otra";
+export type TipoV6 = "noespecificada" | "loopback" | "v4mapeada" | "documentacion" | "documentacion2" | "multicast" | "linklocal" | "ula" | "global" | "otra";
 const TIPOS_V6: {
     id: TipoV6;
     texto: string;
@@ -462,6 +507,7 @@ const TIPOS_V6: {
     { id: "loopback", texto: "Loopback (::1)", es: n => n === 1n },
     { id: "v4mapeada", texto: "IPv4 mapeada (::ffff:0:0/96)", es: n => (n >> 32n) === 0xffffn },
     { id: "documentacion", texto: "Documentaci\u00F3n (2001:db8::/32)", es: n => (n >> 96n) === 0x20010db8n },
+    { id: "documentacion2", texto: "Documentaci\u00F3n (3fff::/20, RFC 9637)", es: n => (n >> 108n) === 0x3fff0n },
     { id: "multicast", texto: "Multicast (ff00::/8)", es: n => (n >> 120n) === 0xffn },
     { id: "linklocal", texto: "Link-local (fe80::/10)", es: n => (n >> 118n) === 0x3fan },
     { id: "ula", texto: "Unique local / ULA (fc00::/7)", es: n => (n >> 121n) === 0x7en },
@@ -572,7 +618,7 @@ export function splitTree(root: TreeNode, net: number, prefix: number): TreeNode
 export function mergeTree(root: TreeNode, net: number, prefix: number): TreeNode {
     return transformTree(root, net, prefix, "merge");
 }
-export function treeLeaves(root: TreeNode): TreeLeaf[] {
+export function treeLeaves(root: TreeNode, entorno: Entorno = "red"): TreeLeaf[] {
     const baseSize = Math.pow(2, 32 - root.prefix);
     const out: TreeLeaf[] = [];
     const walk = (node: TreeNode, parent: TreeNode | null) => {
@@ -582,10 +628,10 @@ export function treeLeaves(root: TreeNode): TreeLeaf[] {
                 cidr: `${intToIp(node.net)}/${node.prefix}`,
                 net: node.net,
                 prefix: node.prefix,
-                hosts: node.prefix >= 31 ? size : Math.max(0, size - 2),
+                hosts: utiles(node.net, node.prefix, entorno).usable,
                 widthPct: (size / baseSize) * 100,
                 depth: node.prefix - root.prefix,
-                canSplit: node.prefix < 32,
+                canSplit: node.prefix < 32 && (entorno === "red" || node.prefix < ENTORNOS[entorno].max),
                 canMerge: !!parent && !parent.children![0].children && !parent.children![1].children
                     && node === parent.children![0],
                 parentNet: parent?.net ?? 0,
@@ -607,16 +653,16 @@ export function familiaDireccion(input: string): "v4" | "v6" | null {
     return s.includes(":") ? "v6" : "v4";
 }
 export class SubnetService {
-    calculate(input: string): SubnetResult | null {
+    calculate(input: string, entorno: Entorno = "red"): SubnetResult | null {
         const parsed = parseInput(input);
         if (!parsed)
             return null;
-        return this.describe(parsed.ipInt, parsed.prefix);
+        return this.describe(parsed.ipInt, parsed.prefix, entorno);
     }
-    vlsm(baseCidr: string, reqs: VlsmReq[]): VlsmResult | null {
-        return vlsm(baseCidr, reqs);
+    vlsm(baseCidr: string, reqs: VlsmReq[], entorno: Entorno = "red"): VlsmResult | null {
+        return vlsm(baseCidr, reqs, entorno);
     }
-    split(cidr: string, newPrefix: number): SplitResult | null { return splitNetwork(cidr, newPrefix); }
+    split(cidr: string, newPrefix: number, entorno: Entorno = "red"): SplitResult | null { return splitNetwork(cidr, newPrefix, entorno); }
     aggregate(inputs: string[]): AggregateResult { return aggregate(inputs); }
     contains(cidr: string, ip: string): boolean | null { return contains(cidr, ip); }
     relationship(a: string, b: string): Relationship | null { return relationship(a, b); }
@@ -629,12 +675,12 @@ export class SubnetService {
     }
     ipv6(cidr: string): Ipv6Result | null { return ipv6Info(cidr); }
     eui64(mac: string): string | null { return eui64(mac); }
-    private describe(ipInt: number, prefix: number): SubnetResult {
+    private describe(ipInt: number, prefix: number, entorno: Entorno): SubnetResult {
         const mask = prefixToMask(prefix);
         const network = (ipInt & mask) >>> 0;
         const bcast = (network | (~mask >>> 0)) >>> 0;
         const total = Math.pow(2, 32 - prefix);
-        const usable = prefix >= 31 ? total : Math.max(0, total - 2);
+        const u = utiles(network, prefix, entorno);
         const { categoryId, category, isPrivate } = classify(ipInt);
         const netOcts = [24, 16, 8].map(s => (network >>> s) & 255);
         return {
@@ -643,12 +689,12 @@ export class SubnetService {
             hostAddress: intToIp(ipInt),
             network: intToIp(network),
             broadcast: intToIp(bcast),
-            firstHost: intToIp(prefix >= 31 ? network : network + 1),
-            lastHost: intToIp(prefix >= 31 ? bcast : bcast - 1),
+            firstHost: intToIp(u.first),
+            lastHost: intToIp(u.last),
             mask: intToIp(mask),
             wildcardMask: intToIp(~mask >>> 0),
             totalHosts: total,
-            usableHosts: usable,
+            usableHosts: u.usable,
             ipClass: ipClassOf(ipInt),
             categoryId,
             category,

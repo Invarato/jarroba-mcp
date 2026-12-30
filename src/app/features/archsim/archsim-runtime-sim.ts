@@ -183,6 +183,7 @@ export function hitRatioOf(n: ArchNode): number | null {
     const h = n.hitRatio ?? DEFAULT_HIT[n.kind];
     return Number.isFinite(h) ? Math.max(0, Math.min(1, h)) : DEFAULT_HIT[n.kind];
 }
+export const skipsWhenDown = (n: ArchNode): boolean => n.kind === "cache" && n.onDown !== "fail";
 const DATASTORE_KINDS: ReadonlySet<string> = new Set(["db", "nosql", "search", "objstore"]);
 export const SERVERLESS_IDLE_SEC = 600;
 export function isAsyncKind(k: string): boolean { return k === "queue" || k === "pubsub"; }
@@ -215,7 +216,9 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
     const hasAi = nodes.some(n => isAiKind(n.kind));
     const isSource = (id: string) => { const n = byId.get(id)!; return n.kind === "client" || (inAdj.get(id)!.length === 0); };
     const marked = (n: ArchNode) => !!n.down || !!scn.downKinds?.includes(n.kind);
-    const hasFallback = (n: ArchNode) => n.kind === "ai_router" && !!n.ai?.["fallback_model"];
+    const passesThrough = (n: ArchNode) => marked(n) && skipsWhenDown(n) && !isSource(n.id) && outAdj.get(n.id)!.some(t => !isAsyncKind(byId.get(t)!.kind));
+    const hasFallback = (n: ArchNode) => n.kind === "ai_router" && !!n.ai?.["fallback_model"] || passesThrough(n);
+    const hitOf = (n: ArchNode): number | null => { const h = hitRatioOf(n); return h !== null && marked(n) && skipsWhenDown(n) ? 0 : h; };
     const isDown = (n: ArchNode) => marked(n) && !hasFallback(n);
     const wantScale: Record<string, number> = {};
     const scaledCap = (id: string, base: number, demand: number): number => {
@@ -226,7 +229,7 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
         return Math.min(top, Math.max(base, prevQ[`${id}#as`] ?? base));
     };
     const advanceScale = (n: ArchNode, id: string, base: number) => {
-        if (!n.autoscale || scn.instantScale)
+        if (!n.autoscale || scn.instantScale || passesThrough(n))
             return;
         const cur = Math.min(base * 5, Math.max(base, prevQ[`${id}#as`] ?? base));
         const want = wantScale[id] ?? base;
@@ -255,6 +258,8 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
     for (const id of ids) {
         const n = byId.get(id)!;
         phys.set(id, isAiKind(n.kind) ? aiNodePhysics(marked(n) ? { ...n, down: true } : n) : infraPhysics(n, isSource(id)));
+        if (passesThrough(n))
+            phys.set(id, { ...phys.get(id)!, cap: 1000000000000, svcMs: 0, jitter: 0 });
     }
     const perNode: Record<string, NodeSim> = {};
     const legitOut: Record<string, number> = {};
@@ -324,8 +329,10 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
         const mode = fanoutOf(n);
         const healthy = outs.filter(t => !isDown(byId.get(t)!));
         const pool = mode === "split" && healthy.length ? healthy : outs;
-        const hitSelf = hitRatioOf(n);
-        const asideHit = Math.max(0, ...outs.map(t => hitRatioOf(byId.get(t)!) ?? 0));
+        const hitSelf = hitOf(n);
+        const asideHit = Math.max(0, ...outs.map(t => hitOf(byId.get(t)!) ?? 0));
+        const elsewhere = outs.some(t => { const k = byId.get(t)!.kind; return k !== "cache" && k !== "auth" && !isAsyncKind(k); });
+        const skips = (t: string) => { const c = byId.get(t)!; return mode === "all" && elsewhere && isDown(c) && skipsWhenDown(c); };
         for (const t of outs) {
             const share = mode === "split" ? (pool.includes(t) ? 1 / pool.length : 0) : 1;
             let w = 1;
@@ -333,8 +340,10 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
                 w = 1 - hitSelf;
             else if (asideHit > 0 && DATASTORE_KINDS.has(byId.get(t)!.kind))
                 w = 1 - asideHit;
+            if (skips(t))
+                w = 0;
             const key = `${id}>${t}`;
-            const m = attempts(id, t, n);
+            const m = w > 0 ? attempts(id, t, n) : 1;
             edgeShare.set(key, share);
             edgeProb.set(key, w);
             retryMult.set(key, m);
@@ -369,7 +378,7 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
         const source = isSource(id);
         const down = isDown(n);
         const loadMult = scn.loadMult ?? 1;
-        const fr = Math.max(0, Math.min(1, (n.failRate ?? 0) + (faults[id] ?? 0)));
+        const fr = Math.max(0, Math.min(1, (passesThrough(n) ? 0 : n.failRate ?? 0) + (faults[id] ?? 0)));
         nodeCost[id] = p.costReq;
         nodeTok[id] = p.tokReq;
         const ups = inAdj.get(id)!;
@@ -481,7 +490,7 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
             continue;
         }
         let effCap = Math.max(0.001, p.cap);
-        if (n.autoscale && !down && !source)
+        if (n.autoscale && !down && !source && !passesThrough(n))
             effCap = scaledCap(id, p.cap, lambdaIn);
         const lambdaReq = lambdaIn;
         let selfF = 0, selfM = 1;
@@ -504,7 +513,7 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
         const q0 = Math.max(0, prevQ[id] ?? 0);
         const inflow = lambdaIn * dt;
         let served: number, q1: number, droppedReq = breakerShed * dt;
-        const cold = Math.max(0, n.coldStartMs ?? 0);
+        const cold = passesThrough(n) ? 0 : Math.max(0, n.coldStartMs ?? 0);
         if (cold > 0 && !source) {
             const wk = `${id}#warm`, warm0 = Math.max(0, prevQ[wk] ?? 0);
             const coldFrac = lambdaIn > warm0 && lambdaIn > 0 ? (lambdaIn - warm0) / lambdaIn : 0;
@@ -559,7 +568,7 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
         attackOut[id] = outRate * (1 - legitFrac);
         const rho = down && !source ? (lambdaIn > 0 ? 2 : 0) : (effCap > 0 && !source ? lambdaIn / effCap : 0);
         const waitMs = (!down && effCap > 0) ? (q1 / effCap) * 1000 : 0;
-        const qw = source || down || n.kind === "ratelimit" || p.limiter ? null
+        const qw = source || down || passesThrough(n) || n.kind === "ratelimit" || p.limiter ? null
             : queueWait(lambdaIn, effCap, serversOf(n, effCap, p.svcMs), p.svcMs, p.jitter, breakerShed > 0 ? 0 : qMax);
         const delayMs = p.svcMs + Math.max(waitMs, qw?.mean ?? 0);
         perNode[id] = { q: q1, lambdaIn, rho, served: outRate, dropped: droppedReq / dt, errored: erroredRate, delayMs, down, degraded: marked(n) && !down || undefined };
@@ -717,7 +726,7 @@ export function stepRuntimeSim(allNodes: ArchNode[], edges: ArchEdge[], prevQ: R
             if (sink)
                 respEnds.push([id, prob[id] ?? 1]);
             else {
-                const h = hitRatioOf(nn);
+                const h = hitOf(nn);
                 if (h !== null && !isSource(id))
                     respEnds.push([id, (prob[id] ?? 1) * h]);
             }

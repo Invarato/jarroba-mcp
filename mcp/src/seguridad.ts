@@ -4,7 +4,7 @@ import type { ReglaAccion, AuditoriaAcciones, Confianza as ConfianzaAccion } fro
 import type { ReglaCabecera, AnalisisCabeceras } from "../../src/app/services/headers-audit.service";
 import type { ReglaCorreo, AnalisisCorreo } from "../../src/app/services/email-audit.service";
 import type { ReglaSaml, AnalisisSaml } from "../../src/app/services/saml-audit.service";
-import type { ReglaId as ReglaAgente, Auditoria as AuditoriaAgente, TipoFichero } from "../../src/app/services/agente-audit.service";
+import type { ReglaId as ReglaAgente, Auditoria as AuditoriaAgente, Momento, TipoFichero } from "../../src/app/services/agente-audit.service";
 import type { CambioCatalogo, TipoCambio } from "../../src/app/services/mcp-tool-poisoning.service";
 import type { AuditResult } from "../../src/app/services/oauth-checklist";
 import type { OidcAudit } from "../../src/app/services/oidc-metadata";
@@ -44,6 +44,9 @@ const PARTE_HAR: Record<ParteHar, string> = {
     query: "query",
     "cuerpo-peticion": "request-body",
     "cuerpo-respuesta": "response-body",
+    url: "url",
+    redireccion: "redirect",
+    "mensaje-ws": "websocket-message",
 };
 export const REGLA_ACCION: Record<ReglaAccion, string> = {
     "inyeccion-comando": "command-injection",
@@ -55,6 +58,7 @@ export const REGLA_ACCION: Record<ReglaAccion, string> = {
     "pipe-a-shell": "pipe-to-shell",
     "host-sospechoso": "suspicious-host",
     "yaml-invalido": "invalid-yaml",
+    "yaml-herencia": "unsupported-merge-key",
     "checkout-credenciales": "checkout-persisted-credentials",
     "workflow-run-inseguro": "unsafe-workflow-run",
     "github-env-inseguro": "unsafe-github-env",
@@ -71,9 +75,11 @@ export const REGLA_ACCION: Record<ReglaAccion, string> = {
     "publicacion-con-token": "use-trusted-publishing",
     "dependabot-ejecucion": "dependabot-execution",
     "dependabot-sin-cooldown": "dependabot-cooldown",
+    "checkout-pr-inseguro": "dangerous-checkout",
 };
 export const REGLA_CABECERA: Record<ReglaCabecera, string> = {
     "csp-ausente": "csp-missing",
+    "csp-sin-scripts": "csp-no-script-restriction",
     "csp-unsafe-inline": "csp-unsafe-inline",
     "csp-unsafe-eval": "csp-unsafe-eval",
     "csp-wildcard": "csp-wildcard",
@@ -145,6 +151,8 @@ export const REGLA_CORREO: Record<ReglaCorreo, string> = {
     "spf-bucle": "spf-include-loop",
 };
 export const REGLA_SAML: Record<ReglaSaml, string> = {
+    "peticion-sin-firma": "unsigned-request",
+    "asercion-cifrada": "encrypted-assertion",
     "sin-firma": "unsigned",
     "algoritmo-firma-debil": "weak-signature-algorithm",
     "algoritmo-digest-debil": "weak-digest-algorithm",
@@ -194,6 +202,14 @@ export const REGLA_AGENTE: Record<ReglaAgente, string> = {
     "mcp-url-interna": "mcp-internal-url",
     "mcp-escucha-todas": "mcp-binds-all-interfaces",
     "mcp-remote-vulnerable": "mcp-remote-vulnerable",
+    "npm-script-instalar": "npm-install-script",
+    "npm-dep-externa": "npm-dependency-outside-registry",
+    "npmrc-ejecuta": "npmrc-runs-program",
+    "npmrc-registro": "npmrc-custom-registry",
+    "git-hook": "git-hook",
+    "git-config-ejecuta": "git-config-runs-program",
+    "entorno-shell": "shell-environment-command",
+    "devcontainer-comando": "devcontainer-command",
     "vscode-autoaprobar": "vscode-auto-approve",
     "vscode-sin-confianza": "vscode-workspace-trust-disabled",
     "vscode-tarea-al-abrir": "vscode-task-runs-on-open",
@@ -211,6 +227,7 @@ export const REGLA_AGENTE: Record<ReglaAgente, string> = {
     "texto-host-sospechoso": "text-suspicious-host",
     "texto-exfil-imagen": "text-image-exfiltration",
     "texto-ruta-sensible": "text-sensitive-path",
+    "texto-ejecuta-oculto": "text-runs-script-in-hidden-folder",
     "texto-escribe-memoria": "text-modifies-agent-config",
     "texto-comentario-oculto": "text-hidden-comment",
     "import-externo": "external-import",
@@ -221,6 +238,7 @@ export const REGLA_AGENTE: Record<ReglaAgente, string> = {
     "script-empaquetado": "skill-bundles-script",
     "json-invalido": "invalid-json",
 };
+const MOMENTO: Record<Momento, string> = { abrir: "on-open", usar: "while-working", instalar: "on-install", commit: "on-git-operation" };
 const TIPO_FICHERO: Record<TipoFichero, string> = {
     "claude-settings": "claude-settings",
     mcp: "mcp-config",
@@ -228,6 +246,14 @@ const TIPO_FICHERO: Record<TipoFichero, string> = {
     "vscode-tasks": "vscode-tasks",
     "codex-toml": "codex-config",
     "gemini-settings": "gemini-settings",
+    "package-json": "npm-manifest",
+    npmrc: "npmrc",
+    "git-hook": "git-hook",
+    "git-config": "git-config",
+    envrc: "direnv",
+    mise: "mise",
+    "cursor-hooks": "cursor-hooks",
+    devcontainer: "devcontainer",
     entorno: "env-file",
     instrucciones: "instructions",
     skill: "skill",
@@ -391,6 +417,7 @@ export function agenteEn(a: AuditoriaAgente) {
         line: h.linea,
         excerpt: h.fragmento || undefined,
         runsWithoutAsking: h.seEjecutaSolo || undefined,
+        when: h.cuando && MOMENTO[h.cuando],
         data: datosEn(h.datos),
     });
     return {

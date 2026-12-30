@@ -80,6 +80,13 @@ export function leerImporteFactura(t: string): number | null {
     const n = Number(s);
     return neg ? -n : n;
 }
+const IVA_LEGAL = [0, 2, 4, 5, 7.5, 10, 21], RETENCION_LEGAL = [0, 1, 2, 7, 15, 19, 20, 24];
+function tipoOImporte(x: number, base: number, legales: number[]): number {
+    if (legales.includes(x) || !base)
+        return x;
+    const pct = Math.abs(x / base) * 100;
+    return legales.some((t) => t > 0 && Math.abs(t - pct) < 0.1) ? pct : x;
+}
 const ES_EMITIDA = /^(emitid|ingreso|venta|cliente|income|sale|issued|invoice|receivable|e$)/;
 const ES_RECIBIDA = /^(recibid|gasto|compra|proveedor|expense|purchase|bill|received|payable|r$)/;
 export function leerFacturas(texto: string, tipoPorDefecto: TipoFactura = "emitida", plazoLegal = PLAZO_LEGAL_DIAS): LecturaFacturas {
@@ -131,7 +138,7 @@ export function leerFacturas(texto: string, tipoPorDefecto: TipoFactura = "emiti
             const base = leerImporteFactura(get("base"));
             const iva = get("iva") ? leerImporteFactura(get("iva").replace("%", "")) : 0;
             const ret = get("retencion") ? leerImporteFactura(get("retencion").replace("%", "")) : 0;
-            importe = base === null || iva === null || ret === null ? null : Math.round(base * (1 + iva / 100 - ret / 100) * 100) / 100;
+            importe = base === null || iva === null || ret === null ? null : Math.round(base * (1 + tipoOImporte(iva, base, IVA_LEGAL) / 100 - tipoOImporte(ret, base, RETENCION_LEGAL) / 100) * 100) / 100;
         }
         if (importe === null || !Number.isFinite(importe)) {
             res.errores.push({ linea: i, motivo: "importe" });
@@ -165,11 +172,14 @@ export function leerFacturas(texto: string, tipoPorDefecto: TipoFactura = "emiti
 export function dias(a: string, b: string): number {
     return diaDe(b)! - diaDe(a)!;
 }
+export function restoDePagoParcial(f: Factura): number {
+    return f.pago && f.pendiente !== undefined && f.pendiente > 0 ? Math.min(f.pendiente, f.importe) : 0;
+}
 export function pendienteEn(f: Factura, corte: string): number {
     if (f.fecha > corte)
         return 0;
     if (f.pago && f.pago <= corte)
-        return 0;
+        return restoDePagoParcial(f);
     if (f.pendiente !== undefined && !f.pago)
         return f.pendiente;
     return f.importe;

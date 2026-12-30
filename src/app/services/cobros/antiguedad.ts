@@ -1,5 +1,5 @@
 import { diaDe, isoDe } from "../../shared/dias";
-import { Factura, PLAZO_MAXIMO_DIAS, dias, pendienteEn } from "./facturas";
+import { Factura, PLAZO_MAXIMO_DIAS, dias, pendienteEn, restoDePagoParcial } from "./facturas";
 export type Tramo = "al-dia" | "1-30" | "31-60" | "61-90" | "mas-90";
 export const TRAMOS: Tramo[] = ["al-dia", "1-30", "31-60", "61-90", "mas-90"];
 export function tramoDe(diasVencida: number): Tramo {
@@ -125,16 +125,17 @@ export interface MedioCobro {
 }
 export function medioCobro(facturas: Factura[], desde: string, hasta: string, plazoMaximo = PLAZO_MAXIMO_DIAS): MedioCobro {
     const cobradas = facturas.filter((f) => f.tipo === "emitida" && f.pago && f.pago >= desde && f.pago <= hasta);
-    const cobrado = r2(cobradas.reduce((s, f) => s + f.importe, 0));
+    const deCada = (f: Factura) => f.importe - restoDePagoParcial(f);
+    const cobrado = r2(cobradas.reduce((s, f) => s + deCada(f), 0));
     let sd = 0, sr = 0;
     const enPlazo = { facturas: 0, importe: 0 };
     for (const f of cobradas) {
         const d = dias(f.recepcion ?? f.fecha, f.pago!);
-        sd += d * f.importe;
-        sr += Math.max(0, dias(f.vencimiento, f.pago!)) * f.importe;
+        sd += d * deCada(f);
+        sr += Math.max(0, dias(f.vencimiento, f.pago!)) * deCada(f);
         if (d <= plazoMaximo) {
             enPlazo.facturas++;
-            enPlazo.importe = r2(enPlazo.importe + f.importe);
+            enPlazo.importe = r2(enPlazo.importe + deCada(f));
         }
     }
     return {

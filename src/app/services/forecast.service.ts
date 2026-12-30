@@ -1,6 +1,7 @@
 import { ResultadoBacktest, anomalias, backtest, cambioDeNivel, etiquetaConfig } from "./forecast-backtest";
 import { preverConCalendario, EfectoCalendario } from "./forecast-calendario";
 import { ConfigModelo, Modelo, OpcionesArima, Prevision, arimaAuto, prever, zDeNivel } from "./forecast-modelos";
+export { esError, inferirPaso, leerSerie, type AvisoSerie, type ErrorLectura, type SerieLeida } from "./forecast-lectura";
 import { diaDe, isoDe } from "../shared/dias";
 import { sumarMeses } from "./forecast-ejemplos";
 export type Nivel = 0.8 | 0.95;
@@ -33,81 +34,6 @@ export interface Informe {
     avisos: string[];
     n: number;
     recortada: boolean;
-}
-export interface SerieLeida {
-    y: number[];
-    fechas: string[] | null;
-    error?: undefined;
-}
-export interface ErrorLectura {
-    error: "vacio" | "pocos" | "numero" | "fechas-desordenadas";
-    linea?: number;
-}
-const NUM = /^[-+]?(\d+([.,]\d*)?|[.,]\d+)([eE][-+]?\d+)?$/;
-const FECHA = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/;
-function aNumero(t: string): number | null {
-    const s = t.trim().replace(/^"|"$/g, "");
-    if (!NUM.test(s))
-        return null;
-    const v = Number(s.replace(",", "."));
-    return Number.isFinite(v) ? v : null;
-}
-export function leerSerie(texto: string): SerieLeida | ErrorLectura {
-    const lineas = texto.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith("#"));
-    if (!lineas.length)
-        return { error: "vacio" };
-    const y: number[] = [], fechas: string[] = [];
-    let conFechas: boolean | null = null;
-    for (let i = 0; i < lineas.length; i++) {
-        const suelto = aNumero(lineas[i]);
-        if (suelto !== null) {
-            if (conFechas === null)
-                conFechas = false;
-            else if (conFechas)
-                return { error: "numero", linea: i + 1 };
-            y.push(suelto);
-            continue;
-        }
-        const partes = lineas[i].includes(";") || lineas[i].includes("\t") ? lineas[i].split(/[;\t]/) : lineas[i].split(",");
-        const cols = partes.map(p => p.trim());
-        const ult = aNumero(cols[cols.length - 1]);
-        if (ult === null) {
-            if (i === 0)
-                continue;
-            return { error: "numero", linea: i + 1 };
-        }
-        const f = cols.length > 1 ? FECHA.exec(cols[0]) : null;
-        const tiene = f !== null;
-        if (conFechas === null)
-            conFechas = tiene;
-        else if (conFechas !== tiene)
-            return { error: "numero", linea: i + 1 };
-        if (f)
-            fechas.push(f[3] ? cols[0] : `${f[1]}-${f[2]}-01`);
-        y.push(ult);
-    }
-    if (y.length < 8)
-        return { error: "pocos" };
-    if (conFechas) {
-        for (let i = 1; i < fechas.length; i++)
-            if (fechas[i] <= fechas[i - 1])
-                return { error: "fechas-desordenadas", linea: i + 1 };
-    }
-    return { y, fechas: conFechas ? fechas : null };
-}
-export const esError = (r: SerieLeida | ErrorLectura): r is ErrorLectura => r.error !== undefined;
-export function inferirPaso(fechas: readonly string[]): "dia" | "mes" | null {
-    if (fechas.length < 3)
-        return null;
-    const dias = fechas.map(f => diaDe(f));
-    if (dias.some(d => d === null))
-        return null;
-    const difs = dias.slice(1).map((d, i) => (d as number) - (dias[i] as number));
-    if (difs.every(d => d === 1))
-        return "dia";
-    if (difs.every(d => d >= 28 && d <= 31))
-        return "mes";
-    return null;
 }
 export function fechaSiguiente(ultima: string, paso: "dia" | "mes", k: number): string {
     if (paso === "mes")

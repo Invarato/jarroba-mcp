@@ -1,4 +1,4 @@
-import * as recheck from "recheck/lib/browser.js";
+import * as recheck from "recheck/lib/browser";
 import { traducirDiagnostico as traducir } from "../../src/app/services/regex-redos.service";
 export { traducirDiagnostico, sugerirReescritura } from "../../src/app/services/regex-redos.service";
 type CheckSync = (source: string, flags: string, params?: Record<string, unknown>) => Parameters<typeof traducir>[0];

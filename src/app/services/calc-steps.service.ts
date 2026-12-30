@@ -1,9 +1,7 @@
 import { MathMin, freeVars, usoDeSimbolos, normalizaAlias } from "./calc-eval.service";
 import { aCero, Solucion } from "./calc-solve.service";
+import { racional } from "./polinomio";
 type Math = MathMin & {
-    rationalize(expr: string, scope?: unknown, detailed?: boolean): {
-        coefficients: number[];
-    };
     simplify(expr: string): {
         toString(): string;
         toTex(): string;
@@ -48,15 +46,10 @@ export function explicarEcuacion(math: Math, ecuacion: string, sol: Solucion): E
         return NO_CUBIERTO;
     if (sol.metodo === "inversa")
         return porInversaExplicada(math, ecuacion, v, sol);
-    let c: number[];
-    try {
-        c = [...math.rationalize(expr, {}, true).coefficients];
-    }
-    catch {
+    const q = racional(math, expr, v);
+    if (!q || q.den.length > 1 || q.num.length < 2)
         return NO_CUBIERTO;
-    }
-    while (c.length > 1 && Math.abs(c[c.length - 1]) < 1e-14)
-        c.pop();
+    const c = q.den[0] === 1 ? q.num : q.num.map(x => x / q.den[0]);
     const grado = c.length - 1;
     if (grado === 1)
         return lineal(math, ecuacion, v, c[1], c[0]);

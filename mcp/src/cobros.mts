@@ -1,9 +1,9 @@
-import demoraCaptura from "../../public/datos/interes-demora/2026-11-16.json";
+import demoraCaptura from "../../public/datos/interes-demora/2026-12-30.json";
 import { leerFacturas, type Factura, type MotivoError, type TipoFactura } from "../../src/app/services/cobros/facturas";
 import { COSTES_COBRO, interesDemora, loteDemora, type DatosDemora, type Interes } from "../../src/app/services/cobros/demora";
 import { TRAMOS, antiguedad, dso, medioCobro, type Tramo } from "../../src/app/services/cobros/antiguedad";
 import { diaDe, isoDe } from "../../src/app/shared/dias";
-export const DEMORA_FICHERO = "2026-11-16.json";
+export const DEMORA_FICHERO = "2026-12-30.json";
 const DATOS = demoraCaptura as DatosDemora & {
     fuente: string;
     oficial: string;

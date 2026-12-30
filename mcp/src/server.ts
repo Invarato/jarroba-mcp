@@ -14,7 +14,7 @@ import { evaluarSeguro, freeVars, simbolosUnidad } from "../../src/app/services/
 import { evaluarHoja, monedasDeHoja, registraMonedas, resumirHoja, hojaAMarkdown } from "../../src/app/services/calc-sheet.service";
 import { resolver as resolverEcuacion, resolverSistema } from "../../src/app/services/calc-solve.service";
 import { derivar, MAX_ORDEN, explicarEcuacion, explicarDerivada, explicarGauss, COBERTURA, } from "../../src/app/services/calc-steps.service";
-import { SubnetService } from "../../src/app/services/subnet.service";
+import { SubnetService, ENTORNOS, cerosDelante, reservadas, tamanoPermitido } from "../../src/app/services/subnet.service";
 import { PromptLintService, type SeccionPrompt } from "../../src/app/services/prompt-lint.service";
 import { RagRetrievalService } from "../../src/app/services/rag-retrieval.service";
 import { LogParseService, type LogFormat } from "../../src/app/services/log-parse.service";
@@ -62,7 +62,7 @@ import { compararCatalogos } from "../../src/app/services/mcp-tool-poisoning.ser
 import { JwtService } from "../../src/app/services/jwt.service";
 import { TimestampService } from "../../src/app/services/timestamp.service";
 import { RegexTesterService } from "../../src/app/services/regex-tester.service";
-import { CronService } from "../../src/app/services/cron.service";
+import { AVISO as AVISO_CRON, DIALECTOS, analizar as analizarCron, detectarDialecto, proximas, type Dialecto } from "../../src/app/services/cron-motor";
 import { ColorService } from "../../src/app/services/color.service";
 import { CoderDecoderService } from "../../src/app/services/coder-decoder.service";
 import { JsonDiffService } from "../../src/app/services/json-diff.service";
@@ -77,6 +77,7 @@ import { BinaryCalcService, type ArithOp, type BitOp, type BitWidth } from "../.
 import { WcagContrastService } from "../../src/app/services/wcag-contrast.service";
 import { FormatConverterService, type FormatType } from "../../src/app/services/format-converter.service";
 import { UnicodeService } from "../../src/app/services/unicode.service";
+import { ERROR_COPY, esCopyStdin, volcadoAPostgres } from "../../src/app/shared/sql/volcado";
 import { SqlImportService } from "../../src/app/services/sql-import.service";
 import { DesignCheckService } from "../../src/app/services/design-check.service";
 import { SchemaDocService } from "../../src/app/services/schema-doc.service";
@@ -94,7 +95,7 @@ import { kafkaAssign } from "../../src/app/services/brokers/kafka-assign";
 import { snsFilter } from "../../src/app/services/brokers/sns-filter";
 import { rabbitEn, kafkaAssignEn, snsFilterEn } from "./brokers";
 import { informeCatalogoEn } from "./mcp-audit-en";
-import { secretosEn, informeApiEn, convEn, TEXTOS_INFORME_EN } from "./api-en";
+import { secretosEn, informeApiEn, convEn, TEXTOS_INFORME_EN, TEXTOS_API_EN } from "./api-en";
 import { hallazgoPromptEn } from "./prompt-en";
 import { pensionBase } from "./pension";
 import { CodeGenService, type CodeTarget } from "../../src/app/services/code-gen.service";
@@ -129,14 +130,15 @@ async function rdfStore(): Promise<any> {
     RdfStoreCache ??= (await import("oxigraph")).Store;
     return new RdfStoreCache();
 }
-import { validateShacl, type Row } from "../../src/app/services/shacl-core";
+import { mensajeShacl, validateShacl, type Row, type ShaclUnchecked } from "../../src/app/services/shacl-core";
 import { validateSemantic, findMetric, instantiateMetric, type SemanticLayer, } from "../../src/app/features/knowledge-graph/semantic-layer";
 import { spawnSync } from "node:child_process";
 import vm from "node:vm";
 import { DOMINIOS, cuadrarCatalogo, anotacionesDe, recuento, dominiosPedidos, type Dominio } from "./catalogo";
 import { textoEn, pegadoEn, accionesEn, cabecerasEn, correoEn, samlEn, agenteEn, cambiosCatalogoEn, oauthEn, oidcEn, AVISO_JWT, practicasEn, indicePracticasEn, AREA_PRACTICA, AREA_PRACTICA_ES, alcanceEn, explicacionEn, hallazgosK8sEn, resumenK8s, EXTERNO_EN, erroresEsquemaEn, pssEn, rbacEn } from "./seguridad";
 import { comparacionEn, srmEn, multiEn, doraEn } from "./experimentos";
-import { FACTOR_CLAUDE_CODE, FACTOR_CLAUDE_FUENTE } from "./factor-claude";
+import { FECHA_VENTANAS, buscarModelo } from "./ventanas-modelos";
+import { MEDIDAS_FACTOR_CLAUDE, estimarTokensClaude, medidaClaude, modeloClaudeMedido } from "./factor-claude";
 import { migracionEn, comprobacionEn, equivalenciaEn, impactoEn } from "./migracion";
 import { medirMigracion } from "../../src/app/services/migration-impact.service";
 import { writeFileSync, existsSync, readFileSync } from "node:fs";
@@ -154,7 +156,6 @@ const S = {
     jwt: new JwtService(),
     ts: new TimestampService(),
     regex: new RegexTesterService(),
-    cron: new CronService(),
     color: new ColorService(),
     codec: new CoderDecoderService(),
     jsonDiff: new JsonDiffService(),
@@ -193,6 +194,29 @@ const S = {
     lectura: new SenseAmpService(),
     timing: new TimingService(),
 };
+function conVolcados(db: any) {
+    const listo = (sql: string) => {
+        const s = volcadoAPostgres(sql);
+        if (esCopyStdin(s))
+            throw Object.assign(new Error(ERROR_COPY), { code: "0A000" });
+        return s;
+    };
+    const exec = db.exec.bind(db), query = db.query.bind(db);
+    const con = (f: (q: string, ...r: unknown[]) => Promise<unknown>) => async (sql: string, ...r: unknown[]) => {
+        const s = listo(sql);
+        try {
+            return await f(s, ...r);
+        }
+        catch (e: any) {
+            if (s !== sql && e && typeof e === "object")
+                delete e.position;
+            throw e;
+        }
+    };
+    db.exec = con(exec);
+    db.query = con(query);
+    return db;
+}
 async function abrirPglite(): Promise<{
     db: any;
     error?: undefined;
@@ -206,7 +230,7 @@ async function abrirPglite(): Promise<{
             import("@electric-sql/pglite/contrib/unaccent"),
             import("@electric-sql/pglite/contrib/pg_trgm")
         ]);
-        return { db: await PGlite.create({ extensions: { unaccent, pg_trgm } }) };
+        return { db: conVolcados(await PGlite.create({ extensions: { unaccent, pg_trgm } })) };
     }
     catch (e: any) {
         return { error: `Could not start the embedded PostgreSQL (pglite): ${String(e?.message ?? e)}` };
@@ -440,39 +464,75 @@ const REGISTRADAS = new Map<string, RegisteredTool>();
         return handle;
     };
 }
-server.tool("cidr_info", "Analyze an IPv4 network from CIDR or IP+mask: network and broadcast addresses, first/last host, mask and wildcard, host count, class, private/special ranges, binary form and reverse PTR name.", { input: z.string().describe("e.g. \"192.168.1.10/24\" or \"10.0.0.0 255.255.255.0\"") }, async ({ input }) => nn(S.subnet.calculate(input), `Not a valid IPv4 input: "${input}"`));
+const CLOUD = z.enum(["aws", "azure", "gcp"]).optional()
+    .describe("Where the subnet lives, if it is a cloud: AWS and Azure reserve 5 addresses per subnet and Google Cloud 4, instead of 2. Omit for an ordinary network.");
+server.tool("cidr_info", "Analyze an IPv4 network from CIDR or IP+mask: network and broadcast addresses, first/last host, mask and wildcard, host count, class, private/special ranges, binary form and reverse PTR name.", { input: z.string().describe("e.g. \"192.168.1.10/24\" or \"10.0.0.0 255.255.255.0\""), cloud: CLOUD }, async ({ input, cloud }) => {
+    const e = cloud ?? "red", r = S.subnet.calculate(input, e);
+    if (!r)
+        return err(`Not a valid IPv4 input: "${input}"`);
+    const notes = [
+        cerosDelante(input) ? `Leading zeros were read as decimal (${r.hostAddress}); inet_aton and other programs read them as octal, which is a different address.` : "",
+        tamanoPermitido(r.prefix, e) ? "" : `${cloud} does not allow a /${r.prefix} subnet: allowed sizes go from /${ENTORNOS[e].max} to /${ENTORNOS[e].min}.`,
+    ].filter(Boolean);
+    return ok({ ...r, ...(cloud ? { cloud, reservedByCloud: reservadas(r.network, r.prefix, e) } : {}), ...(notes.length ? { notes } : {}) });
+});
 server.tool("cidr_contains", "Is this IP inside that CIDR network? Returns true/false.", { cidr: z.string(), ip: z.string() }, async ({ cidr, ip }) => { const r = S.subnet.contains(cidr, ip); return r == null ? err("Invalid CIDR or IP") : ok({ cidr, ip, contains: r }); });
-server.tool("cidr_vlsm", "Split a base network into variable-length subnets (VLSM) sized to the host counts you ask for.", { base: z.string(), requests: z.array(z.object({ name: z.string(), hosts: z.number().int().positive() })) }, async ({ base, requests }) => nn(S.subnet.vlsm(base, requests), "Invalid base network, or the subnets do not fit."));
+server.tool("cidr_vlsm", "Split a base network into variable-length subnets (VLSM) sized to the host counts you ask for.", { base: z.string(), requests: z.array(z.object({ name: z.string(), hosts: z.number().int().positive() })), cloud: CLOUD }, async ({ base, requests, cloud }) => nn(S.subnet.vlsm(base, requests, cloud ?? "red"), "Invalid base network, or the subnets do not fit."));
 const encIds = ENCODINGS.map(e => e.id) as [
     Encoding,
     ...Encoding[]
 ];
 const ABIERTOS = { qwen3: { contextWindow: 32768 }, "mistral-v3": { contextWindow: 32768 } } as const;
 const tokenizadoresMod = diferido(() => import("./tokenizadores.mjs"));
-server.tool("count_tokens", "Count tokens with a model's real tokenizer: o200k_base (GPT-4o and later), cl100k_base (GPT-4/3.5), p50k_base, r50k_base; qwen3 (Qwen3/Qwen2.5 family) and mistral-v3 (Mistral 7B v0.3 and similar), run locally. Claude's tokenizer is not public: claude-estimate is o200k \u00D7 a measured factor, an estimate. Returns tokens, words, characters and % of the context window.", { text: z.string(), encoding: z.enum([...encIds, "qwen3", "mistral-v3", "claude-estimate"]).default("o200k_base") }, async ({ text, encoding }) => {
+const VENTANA_DE: Record<string, string> = {
+    o200k_base: "GPT-4o",
+    cl100k_base: "GPT-4 Turbo",
+    p50k_base: "Codex",
+    r50k_base: "GPT-3",
+    qwen3: "Qwen2.5",
+    "mistral-v3": "Mistral 7B v0.3",
+};
+server.tool("count_tokens", "Count tokens with a model's real tokenizer: o200k_base (GPT-4o to GPT-5; OpenAI has not published which one GPT-6 uses, so there it is an estimate), cl100k_base (GPT-4/3.5), p50k_base, r50k_base; qwen3 (Qwen3/Qwen2.5 family) and mistral-v3 (Mistral 7B v0.3 and similar), run locally. Claude's tokenizer is not public: claude-estimate is o200k \u00D7 a factor measured per model (pass claudeModel, e.g. \"Claude Mythos 5.2\", which counts ~19 % fewer), an estimate. Returns tokens, words, characters and % of the context window. The window belongs to the MODEL, not to the encoding: pass `model` (or claudeModel) to get the right percentage; `contextWindowOf` says whose window was used.", { text: z.string(), encoding: z.enum([...encIds, "qwen3", "mistral-v3", "claude-estimate"]).default("o200k_base"), claudeModel: z.string().optional(), model: z.string().max(200).optional().describe("Model whose context window to use, by API id or name (e.g. \"gpt-6-luna\", \"Claude Haiku 4.5\"). It does not change the encoding") }, async ({ text, encoding, claudeModel, model }) => {
     if (!text.trim())
         return err("Empty text");
-    const base = (tokens: number, contextWindow: number) => ({
+    const pedido = model ?? (encoding === "claude-estimate" ? claudeModel : undefined);
+    const deCatalogo = pedido ? buscarModelo(pedido) : undefined;
+    const ventana = (porDefecto: number, de: string) => {
+        const w = pedido ? (deCatalogo?.contextK ? deCatalogo.contextK * 1000 : null) : porDefecto;
+        return (tokens: number) => ({
+            contextPercent: w === null ? null : Math.min(100, (tokens / w) * 100),
+            contextWindow: w,
+            contextWindowOf: pedido ? (deCatalogo?.name ?? pedido) : de,
+            ...(pedido ? { contextWindowNote: w === null ? `The context window of "${pedido}" is not in the catalogue of ${FECHA_VENTANAS}, so no percentage is given.` : `Context window from the catalogue of ${FECHA_VENTANAS}.` } : {}),
+        });
+    };
+    const base = (tokens: number, v: ReturnType<typeof ventana>) => ({
         tokens,
         words: text.trim().split(/\s+/).filter(Boolean).length,
         chars: text.length,
-        contextPercent: Math.min(100, (tokens / contextWindow) * 100),
-        contextWindow,
+        ...v(tokens),
     });
     if (encoding === "claude-estimate") {
         const r = await S.token.count(text, "o200k_base");
         if (!r)
             return err("Encoding not available");
-        return ok({ encoding, ...base(Math.round(r.tokens * FACTOR_CLAUDE_CODE), 200000), o200kTokens: r.tokens, factor: FACTOR_CLAUDE_CODE, note: `Estimate, not a count: ${FACTOR_CLAUDE_FUENTE}. Other kinds of text (other languages, code) may differ.` });
+        const elegido = claudeModel ?? (deCatalogo?.provider === "Anthropic" ? model : undefined);
+        const nombre = elegido ? modeloClaudeMedido(elegido) : undefined;
+        const m = medidaClaude(nombre);
+        const medido = !elegido || nombre !== undefined;
+        return ok({ encoding, ...base(estimarTokensClaude(r.tokens, m), ventana((buscarModelo(m.modelo)?.contextK ?? 200) * 1000, m.modelo)), o200kTokens: r.tokens, factor: m.factor, measuredOn: m.modelo, note: `Estimate, not a count: measured ${m.fecha} with Claude Code ${m.claudeCode} (${m.modelo.replace(/^Claude /, "")}) on ${m.sobre}: ${m.rango[0].toFixed(2)}–${m.rango[1].toFixed(2)}× per tool, median ${m.factor}. Other kinds of text (other languages, code) may differ.${medido ? "" : ` "${elegido}" is not measured: the general factor was used (measured: ${[...new Set(MEDIDAS_FACTOR_CLAUDE.map((x) => x.modelo))].join(", ")}).`}` });
     }
+    const nota = deCatalogo && (deCatalogo.provider !== "OpenAI" || /^gpt-6/.test(deCatalogo.id) || !encIds.includes(encoding as never))
+        ? { note: deCatalogo.provider === "Anthropic" ? `${deCatalogo.name} does not use ${encoding}: use encoding "claude-estimate" for its tokens.`
+                : `The tokens are counted with ${encoding}; the tokenizer of ${deCatalogo.name} is not known to be that one, so take them as an estimate.` } : {};
     if (encoding === "qwen3" || encoding === "mistral-v3") {
         const c = await tokenizadoresMod();
         if ("error" in c)
             return c.error;
-        return ok({ encoding, ...base(await c.m.contarAbierto(encoding, text), ABIERTOS[encoding].contextWindow) });
+        return ok({ encoding, ...base(await c.m.contarAbierto(encoding, text), ventana(ABIERTOS[encoding].contextWindow, VENTANA_DE[encoding])), ...nota });
     }
     const r = await S.token.count(text, encoding);
-    return r ? ok({ encoding, ...r }) : err("Encoding not available");
+    return r ? ok({ encoding, ...base(r.tokens, ventana(r.contextWindow, VENTANA_DE[encoding])), ...nota }) : err("Encoding not available");
 });
 server.tool("hash_text", "SHA-256, SHA-384 and SHA-512 (hex) of a UTF-8 string.", { text: z.string() }, async ({ text }) => ok({ length: text.length, ...(await S.hash.hash(text)) }));
 server.tool("jwt_decode", "Decode a JSON Web Token WITHOUT verifying its signature \u2014 header, payload, expiry \u2014 and flag what makes it dangerous to accept (RFC 8725bis / RFC 9068): alg \"none\", no exp, exp that is not a NumericDate, alg differing only in letter case, a kid with path traversal or injection characters, a key or key URL carried in the header (jwk/jku/x5u), an access token without typ at+jwt, illegal characters. Give `expectedAlgorithm` (what your verifier uses) and, optionally, `key` to also catch algorithm confusion (HMAC verified with a public key) and HMAC secrets shorter than the hash. The key is only inspected locally, never sent anywhere.", {
@@ -526,21 +586,87 @@ server.tool("regex_test", "Test a regex against a string: whether it matches, ev
     }
     return nn(r.valor, "Invalid regex pattern");
 });
-server.tool("timestamp_convert", "Convert an instant between formats: Unix (s/ms), ISO 8601, human, log, and per-locale/timezone. Accepts a Unix number or a date string.", { input: z.string().describe("e.g. \"1700000000\" or \"2024-01-15T10:30:00Z\"") }, async ({ input }) => { const t = input.trim(); const asNum = /^-?\d+$/.test(t); return nn(asNum ? S.ts.fromUnix(Number(t)) : S.ts.fromDateString(t), "Could not interpret that date/timestamp"); });
-server.tool("cron_next", "Next run times of a 5-field cron expression, as ISO dates. \"When does this actually fire?\" is a calculation LLMs routinely get wrong.", { expr: z.string().describe("e.g. \"*/15 9-17 * * 1-5\""), count: z.number().int().min(1).max(30).default(5), tz: z.string().optional().describe("IANA timezone, e.g. \"Europe/Madrid\"") }, async ({ expr, count, tz }) => { try {
-    const d = S.cron.nextExecutions(expr, count, tz);
-    return d.length ? ok({ expr, tz: tz ?? "local", next: d.map(x => x.toISOString()) }) : err("Invalid cron expression");
+const CRON_ERRORES_EN: Record<string, string> = {
+    vacia: "it is empty",
+    "dos-interrogaciones": "only one of day of month and day of week can be ?",
+    "falta-interrogacion": "one of day of month and day of week must be ?",
+};
+function errorCampoCron(e: string): string {
+    const [tipo, ...r] = e.split(":");
+    const campo: Record<string, string> = { seg: "second", min: "minute", hora: "hour", dom: "day of month", mes: "month", dow: "day of week", anio: "year" };
+    if (tipo === "rango")
+        return `"${r.slice(1).join(":")}" is out of range for ${campo[r[0]] ?? r[0]}`;
+    if (tipo === "paso")
+        return `"${r.join(":")}" has an invalid step`;
+    return `cannot read "${r.join(":") || e}"${campo[tipo] ? ` as ${campo[tipo]}` : ""}`;
 }
-catch {
-    return err("Invalid cron expression");
-} });
+const CRON_AVISOS_EN: Record<string, string> = {
+    [AVISO_CRON.githubUtc]: "GitHub Actions always runs schedules in UTC",
+    [AVISO_CRON.github5]: "GitHub Actions runs a schedule every 5 minutes at most",
+    [AVISO_CRON.domYdowUnix]: "Day of month and day of week are both restricted: Unix cron runs when EITHER matches",
+    [AVISO_CRON.domYdowSpring]: "Day of month and day of week are both restricted: Spring runs only when BOTH match",
+    [AVISO_CRON.domYdowAsterisco]: "One of the two day fields starts with *: Unix cron then requires BOTH to match",
+    [AVISO_CRON.pasoSinRango]: "A step without a range (5/15) is not standard: cronie rejects it; write 5-59/15",
+};
+server.tool("timestamp_convert", "Convert an instant between formats: Unix (s, ms, \u00B5s, ns), ISO 8601 and UTC. Accepts a Unix number (the unit is detected from its digits, or pass `unit`), a date string, or an ID that carries its date (UUID v1/v6/v7, ULID, MongoDB ObjectId). A date that does not exist (30 February) is an error, not the next month. If a number has other plausible readings (nanoseconds or a Snowflake?), they are listed in `otherReadings`.", { input: z.string().describe("e.g. \"1700000000\", \"1700000000000\" or \"2024-01-15T10:30:00Z\""), unit: z.enum(["auto", "s", "ms", "us", "ns", "discord", "x", "filetime", "dotnet", "excel"]).default("auto").describe("How to read a number") }, async ({ input, unit }) => {
+    const p = S.ts.parse(input, unit);
+    if (!p) {
+        const id = S.ts.sinFecha(input);
+        return err(id ? `That is a ${id.replace("uuid-", "UUID ")}: it carries no date` : "Could not interpret that date/timestamp, or that date does not exist");
+    }
+    const d = new Date(p.unixMs);
+    const otras = S.ts.lecturas(input).filter((l) => l.unixMs !== p.unixMs);
+    return ok({
+        unix: Math.floor(p.unixMs / 1000),
+        unixMs: Math.floor(p.unixMs),
+        ...(p.exactNs !== undefined ? { unixNs: String(p.exactNs) } : {}),
+        iso: S.ts.formats(p.unixMs, "en", p.exactNs).find((f) => f.key === "iso-utc")?.value ?? d.toISOString(),
+        local: d.toLocaleString("es"),
+        utc: d.toUTCString(),
+        readAs: p.kind,
+        ...(p.kind === "iso-local" || p.kind === "fallback" ? { note: "The input has no time zone: it was read in the time zone of this machine." } : {}),
+        ...(p.dst ? { clockChange: p.dst.tipo === "inexistente" ? `That local time does not exist (clocks go forward): ${p.dst.tomada} was used` : "That local time happens twice (clocks go back): the first one was used" } : {}),
+        ...(otras.length ? { otherReadings: otras.map((l) => ({ unit: l.unit, iso: new Date(l.unixMs).toISOString() })) } : {}),
+    });
+});
+server.tool("cron_next", "Next run times of a cron expression, as ISO dates, computed in the wall-clock time of `tz`. \"When does this actually fire?\" is a calculation LLMs routinely get wrong: in Unix cron, a day of month AND a day of week both restricted fire when EITHER matches (unless one starts with *), and an hour skipped or repeated by a clock change is reported. Dialects: unix (5 fields, default), github (UTC always), quartz, spring and aws (EventBridge).", { expr: z.string().max(500).describe("e.g. \"*/15 9-17 * * 1-5\""), count: z.number().int().min(1).max(30).default(5), tz: z.string().max(100).optional().describe("IANA timezone, e.g. \"Europe/Madrid\". Default: the one of this machine"), dialect: z.enum(["auto", ...DIALECTOS] as [
+        "auto",
+        ...Dialecto[]
+    ]).default("auto").describe("auto: detected from the number of fields; 5 fields are unix") }, async ({ expr, count, tz, dialect }) => {
+    const dialecto = dialect === "auto" ? detectarDialecto(expr) : dialect;
+    const a = analizarCron(expr, dialecto);
+    if (!a.ok) {
+        const campos = /^campos:(\d+):(.+)$/.exec(a.error);
+        return err(`Invalid cron expression for the "${dialecto}" dialect${campos ? `: it has ${campos[1]} fields and needs ${campos[2].replace("/", " or ")}` : `: ${CRON_ERRORES_EN[a.error] ?? errorCampoCron(a.error)}`}`);
+    }
+    const zona = dialecto === "github" ? "UTC" : tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    try {
+        new Intl.DateTimeFormat("en", { timeZone: zona });
+    }
+    catch {
+        return err(`Unknown time zone "${zona}": use an IANA name such as "Europe/Madrid"`);
+    }
+    const r = proximas(a.cron, Date.now(), count, zona);
+    const avisos = a.cron.avisos.map((x) => CRON_AVISOS_EN[x]).filter(Boolean);
+    return ok({
+        expr,
+        dialect: dialecto,
+        tz: zona,
+        next: r.ejecuciones.map((e) => new Date(e.t).toISOString()),
+        localTimes: r.ejecuciones.map((e) => e.pared),
+        ...(r.ejecuciones.length < count ? { note: `Only ${r.ejecuciones.length} run(s) in the next 5 years` } : {}),
+        ...(avisos.length ? { warnings: avisos } : {}),
+        ...(r.saltadas.length ? { skippedByClockChange: r.saltadas } : {}),
+        ...(r.repetidas.length ? { repeatedByClockChange: r.repetidas } : {}),
+    });
+});
 server.tool("color_convert", "Convert a color between HEX, RGB and HSL. Accepts \"#3498db\", \"rgb(52,152,219)\", \"hsl(...)\" or CSS names.", { input: z.string() }, async ({ input }) => nn(S.color.parse(input), "Color not recognized"));
 server.tool("url_parse", "Break a URL into protocol, host, port, path, query (parsed) and fragment.", { url: z.string() }, async ({ url }) => nn(S.url.parse(url), "Not a valid URL"));
 server.tool("chmod_explain", "Read Unix permissions: takes octal (\"755\") or symbolic (\"rwxr-xr-x\") and returns both forms plus the breakdown (user/group/other, setuid/setgid/sticky).", { input: z.string().describe("\"755\" or \"rwxr-xr-x\"") }, async ({ input }) => { const t = input.trim(); const r = /^[0-7]{3,4}$/.test(t) ? S.chmod.fromOctal(t) : S.chmod.fromSymbolic(t); return nn(r, "Invalid permissions (use octal like \"755\" or symbolic like \"rwxr-xr-x\")"); });
 server.tool("json_diff", "Structural differences between two JSON documents, by path: added / removed / changed / type changed.", { a: z.string().describe("JSON A"), b: z.string().describe("JSON B") }, async ({ a, b }) => nn(S.jsonDiff.diff(a, b), "One of the two is not valid JSON"));
 server.tool("unit_convert", "Convert data sizes between SI multiples (kB/MB, base 1000) and IEC multiples (KiB/MiB, base 1024), and between bits and bytes. Settles the usual KB-vs-KiB confusion.", { input: z.string().describe("e.g. \"15 Mb\", \"1 GiB\", \"1500 kB\"") }, async ({ input }) => nn(S.unit.convert(input), "Could not parse that (try something like \"15 Mb\" or \"1 GiB\")"));
 server.tool("hamming_encode", "Encode bits with a Hamming (SEC) code: inserts the parity bits. Input is a string of 0s and 1s.", { bits: z.string().describe("e.g. \"1011\"") }, async ({ bits }) => nn(S.hamming.encode(bits), "Input is not binary"));
-server.tool("hamming_check", "Detect and correct a single-bit error in a received Hamming word: whether there is an error, which bit, and the corrected data.", { word: z.string().describe("The received Hamming word") }, async ({ word }) => nn(S.hamming.detectAndCorrect(word), "Input is not binary"));
+server.tool("hamming_check", "Detect and correct a single-bit error in a received Hamming word: whether there is an error, which bit, and the corrected data. `uncorrectable: true` means the syndrome points outside the word: two or more bits are wrong and nothing was corrected.", { word: z.string().describe("The received Hamming word") }, async ({ word }) => nn(S.hamming.detectAndCorrect(word), "Input is not binary"));
 server.tool("ieee754_from_decimal", "IEEE-754 representation of a decimal number in 32-bit (single) or 64-bit (double): sign, exponent, mantissa, raw bits, hex, and the value actually stored.", { number: z.number(), precision: z.union([z.literal(32), z.literal(64)]).default(64) }, async ({ number, precision }) => ok(S.ieee.fromDecimal(number, precision)));
 const WIDTHS = [8, 16, 32, 64] as const;
 server.tool("number_bases", "Show an integer in binary, octal, decimal and hex, plus its bit view (signed/unsigned, popcount, leading/trailing zeros) at the chosen width. Accepts decimal, 0x\u2026, 0b\u2026, 0o\u2026", { input: z.string().describe("e.g. \"255\", \"0xff\", \"0b1010\""), width: z.union([z.literal(8), z.literal(16), z.literal(32), z.literal(64)]).default(32) }, async ({ input, width }) => { const v = S.binary.parse(input); return v == null ? err("Not a valid number") : ok({ input, ...S.binary.view(v, width as BitWidth) }); });
@@ -606,14 +732,17 @@ server.tool("calc_solve", "Solve an equation in one unknown (\"x^2 - 5x + 6 = 0\
     if (!s.ok) {
         return err(s.error === "sin-incognita" ? "There is no unknown to solve for"
             : s.error === "sin-solucion" ? `No solution found in [${from}, ${to}] — try a wider interval`
-                : s.error === "cota" ? "That expression would allocate too much memory"
-                    : "Could not solve it");
+                : s.error === "no-soportada" ? "There is more than one unknown: give as many equations as unknowns, one per line"
+                    : s.error === "cota" ? "That expression would allocate too much memory"
+                        : "Could not solve it");
     }
     return ok({
         unknown: s.variable,
         roots: s.raices,
         method: s.metodo,
         exact: !s.aproximada,
+        ...(s.siempre ? { alwaysTrue: true, note: `Identity: true for every value of the unknown${s.aproximada ? " (checked numerically in the interval)" : ""}` } : {}),
+        ...(s.excluidas?.length ? { excluded: s.excluidas, excludedWhy: "These zero a denominator, so they are not solutions" } : {}),
         ...(s.sinSolucionReal ? { noRealSolution: true, note: "Proven: no real number satisfies this equation. Widening the interval will not help." } : {}),
         ...(s.aproximada ? { searchedIn: [from, to], note: "Approximate: only roots inside this interval, and only sign changes" } : {}),
         ...(s.grado ? { polynomialDegree: s.grado } : {}),
@@ -942,7 +1071,7 @@ const RDF_FORMAT = z.enum(["turtle", "ntriples", "nquads", "trig", "jsonld", "rd
 function rowOf(m: Map<string, any>): Row {
     const o: Row = {};
     for (const [k, v] of m)
-        o[k] = { value: v.value, termType: v.termType };
+        o[k] = { value: v.value, termType: v.termType, datatype: v.datatype?.value, language: v.language || undefined };
     return o;
 }
 server.tool("kg_query", "Run SPARQL 1.1 (SELECT/ASK/CONSTRUCT/DESCRIBE) over in-memory RDF \u2014 a real engine, not pattern matching. Accepts Turtle, N-Triples, N-Quads, TriG, JSON-LD or RDF/XML. Returns rows (SELECT), a boolean (ASK) or Turtle (CONSTRUCT/DESCRIBE).", { data: z.string().describe("The RDF graph as text"), format: RDF_FORMAT, query: z.string().describe("SPARQL query") }, async ({ data, format, query }) => {
@@ -974,7 +1103,8 @@ server.tool("kg_query", "Run SPARQL 1.1 (SELECT/ASK/CONSTRUCT/DESCRIBE) over in-
         return err(String(e?.message ?? e));
     }
 });
-server.tool("kg_validate", "Validate RDF data against its SHACL shapes (core subset): sh:targetClass + sh:path with minCount, maxCount, datatype, class and nodeKind. Returns whether it conforms plus every violation (node, property, constraint, message).", { data: z.string().describe("The RDF graph (data + sh: shapes) as text"), format: RDF_FORMAT }, async ({ data, format }) => {
+const SHACL_REASON: Record<ShaclUnchecked["reason"], string> = { "no-soportada": "unsupported", "no-alcanzada": "unreachable", depende: "depends-on-unchecked", error: "malformed" };
+server.tool("kg_validate", "Validate RDF data against its SHACL shapes. Covers SHACL Core: every target (targetNode/Class/SubjectsOf/ObjectsOf, implicit classes), property paths, value, count, string, comparison and logical constraints, node, qualifiedValueShape, closed, hasValue and in. Not SHACL-SPARQL or rules. Returns every violation (node, property, constraint, message) plus `unchecked`: the parts of the shapes it could NOT evaluate (e.g. sh:sparql, a malformed pattern, a shape that applies to nothing). `conforms` is true only if nothing was violated AND nothing was left unchecked; null means it cannot be decided: some parts were not checked, or the data has no shapes to check (`checked` is 0).", { data: z.string().describe("The RDF graph (data + sh: shapes) as text"), format: RDF_FORMAT }, async ({ data, format }) => {
     try {
         const store = await rdfStore();
         store.load(data, { format: RDF_MIME[format] });
@@ -982,8 +1112,15 @@ server.tool("kg_validate", "Validate RDF data against its SHACL shapes (core sub
             const res: any = store.query(sparql);
             return Array.isArray(res) ? (res as Map<string, any>[]).map(rowOf) : [];
         };
-        const violations = await validateShacl(exec);
-        return ok({ conforms: violations.length === 0, count: violations.length, violations });
+        const { violations, unchecked, checked } = await validateShacl(exec);
+        return ok({
+            conforms: violations.length ? false : unchecked.length || !checked ? null : true,
+            count: violations.length,
+            checked,
+            violations: violations.map((v) => ({ focus: v.focus, path: v.path, constraint: v.constraint, message: mensajeShacl(v, "en") })),
+            unchecked: unchecked.map((u) => ({ ...u, reason: SHACL_REASON[u.reason] })),
+            ...(!checked && !unchecked.length ? { warning: "No SHACL constraints found in the data, so nothing was validated. Include the sh: shapes in the same text." } : {}),
+        });
     }
     catch (e: any) {
         return err(String(e?.message ?? e));
@@ -2002,7 +2139,7 @@ server.tool("queue_simulate", "Simulate the queue customer by customer (discrete
 const HEADER_VALUE = z.union([z.string().max(1000), z.number(), z.boolean(), z.null()]);
 server.tool("rabbit_route", "Which queues a RabbitMQ exchange delivers a message to, and why each binding matches or not: direct, topic (* and # words), fanout and headers (x-match all/any/all-with-x/any-with-x). Ported from RabbitMQ and calibrated against real 4.0.5 and 4.3.6 brokers (thousands of seeded cases, all equal). Unroutable means the message is dropped (or returned with mandatory). One difference: in headers, 1 and 1.0 are different values in RabbitMQ and equal here.", {
     type: z.enum(["direct", "topic", "fanout", "headers"]),
-    version: z.enum(["4.0", "4.3"]).optional().describe("Broker line (default 4.3): from 4.3.5 a topic binding with more than two # is rejected"),
+    version: z.enum(["4.0", "4.3", "4.4"]).optional().describe("Broker line (default 4.3): from 4.3.5 a topic binding with more than two # is rejected"),
     bindings: z.array(z.object({
         queue: z.string().max(255),
         bindingKey: z.string().max(1000).optional().describe("direct/topic; ignored by fanout and headers"),
@@ -2645,7 +2782,7 @@ server.tool("hydrogen_spectrum", "Hydrogen spectral lines for a series (nLow=1 L
     })),
     note: "Vacuum and air are NOT the same (refractive index 1.000277). Laboratory tables usually quote the air value.",
 }));
-server.tool("semiconductor_carriers", "Carrier concentrations in a doped semiconductor at a given temperature: n, p, band gap (Varshni), intrinsic concentration and Fermi level. The minority carrier is computed as ni^2/majority to avoid the catastrophic cancellation that destroys precision when subtracting nearly equal dopings.", {
+server.tool("semiconductor_carriers", "Carrier concentrations in a doped semiconductor at a given temperature: n, p, band gap (Varshni), intrinsic concentration and Fermi level. Counts partial ionisation: at low temperature only part of the dopants is ionised (`ionizedFraction`), so n can be far below Nd. The minority carrier is computed as ni^2/majority to avoid the catastrophic cancellation that destroys precision when subtracting nearly equal dopings.", {
     material: z.enum(["Si", "Ge", "GaAs"]).default("Si"),
     temperatureK: z.number().min(1).max(1000).default(300),
     donors: z.number().min(0).default(0).describe("Nd in cm^-3"),
@@ -2661,6 +2798,7 @@ server.tool("semiconductor_carriers", "Carrier concentrations in a doped semicon
         electronsCm3: b.n,
         holesCm3: b.p,
         type: b.type,
+        ionizedFraction: b.ionizado,
         fermiMinusIntrinsicEv: b.efMinusEi,
         intrinsicAboveMidgapEv: (K_EV * temperatureK / 2) * Math.log(mat.nv300 / mat.nc300),
         conduction: S.semi.classify(b.eg),
@@ -2798,7 +2936,7 @@ server.tool("chem_titration", "Titration of what is in the beaker with a titrant
     const r = c.m.chemTitration(input);
     return "error" in r ? err(r.error as string) : ok(r);
 });
-server.tool("chem_solubility", "Does a sparingly soluble salt precipitate in this solution (Q vs Ksp), and if it does \u2014 or if you add the solid in excess \u2014 the equilibrium: how much dissolves or precipitates and the final pH, with the basicity of the anion and the common ion taken into account; next to it the textbook formula, which ignores the pH (the CaCO\u2083 lesson). " + CONSTANTES_NOTA, {
+server.tool("chem_solubility", "Does a sparingly soluble salt precipitate in this solution (Q vs Ksp), and if it does \u2014 or if you add the solid in excess \u2014 the equilibrium: how much dissolves or precipitates and the final pH, with the basicity of the anion, the common ion and, for silver salts, the complexes with NH3, CN- and excess halide taken into account; next to it the textbook formula, which ignores the pH (the CaCO\u2083 lesson). " + CONSTANTES_NOTA, {
     salt: z.string().min(1).max(30).describe("Table id or formula: \"agcl\", \"CaCO3\", \"Mg(OH)2\"\u2026"),
     components: z.array(COMPONENTE_QUIMICA).max(12).default([]).describe("What is already in the beaker; empty = pure water"),
     solidInExcess: z.boolean().default(false).describe("Add the solid salt in excess (saturate) instead of only checking whether it precipitates"),
@@ -3089,23 +3227,38 @@ server.tool("test_cases", "From a TYPE to the cases worth testing, with no model
         warnings: plan.avisos.length ? plan.avisos.map(textoAvisoEn) : undefined,
     });
 });
-async function fechasPorLinea(carpeta: string, fichero: string): Promise<Map<number, number>> {
+async function fechasPorLinea(carpeta: string, fichero: string, contenido: string): Promise<Map<number, number>> {
     const { execFile } = await import("node:child_process");
     const { promisify } = await import("node:util");
     const ejecutar = promisify(execFile);
     const out = new Map<number, number>();
+    const lineas = (t: string) => t.split("\n").map((l) => l.replace(/\r$/, ""));
     try {
-        const { stdout } = await ejecutar("git", ["blame", "--line-porcelain", "--", fichero], { cwd: carpeta, maxBuffer: 32 * 1024 * 1024 });
-        let linea = 0;
+        const { stdout } = await ejecutar("git", ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "blame", "--no-textconv", "--line-porcelain", "HEAD", "--", fichero], { cwd: carpeta, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" } });
+        const enHead = new Map<string, number[]>();
+        let ms = 0;
         for (const l of stdout.split("\n")) {
-            const cab = l.match(/^[0-9a-f]{40} \d+ (\d+)/);
-            if (cab) {
-                linea = Number(cab[1]);
-                continue;
-            }
             const t = l.match(/^author-time (\d+)/);
-            if (t && linea)
-                out.set(linea, Number(t[1]) * 1000);
+            if (t)
+                ms = Number(t[1]) * 1000;
+            else if (l.startsWith("\t")) {
+                const texto = l.slice(1).replace(/\r$/, "");
+                const v = enHead.get(texto);
+                if (v)
+                    v.push(ms);
+                else
+                    enHead.set(texto, [ms]);
+            }
+        }
+        const enDisco = new Map<string, number[]>();
+        lineas(contenido).forEach((texto, i) => { const v = enDisco.get(texto); if (v)
+            v.push(i + 1);
+        else
+            enDisco.set(texto, [i + 1]); });
+        for (const [texto, nums] of enDisco) {
+            const fechas = enHead.get(texto);
+            if (fechas?.length === nums.length)
+                nums.forEach((n, i) => out.set(n, fechas[i]));
         }
     }
     catch {
@@ -3164,8 +3317,10 @@ server.tool("test_debt", "A project's DISABLED-test debt, WITH ITS AGE. Walks th
         if (!lenguaje)
             continue;
         let suite;
+        let contenido: string;
         try {
-            suite = await T.parse.analizar(await readFile(f, "utf8"), lenguaje);
+            contenido = await readFile(f, "utf8");
+            suite = await T.parse.analizar(contenido, lenguaje);
         }
         catch {
             continue;
@@ -3174,7 +3329,7 @@ server.tool("test_debt", "A project's DISABLED-test debt, WITH ITS AGE. Walks th
         const apagados = suite.casos.filter(c => c.inactivo);
         if (!apagados.length)
             continue;
-        const fechas = await fechasPorLinea(a.folder, relF);
+        const fechas = await fechasPorLinea(a.folder, relF, contenido);
         for (const c of apagados) {
             const ms = fechas.get(c.linea);
             if (ms)
@@ -3223,22 +3378,22 @@ function leerColeccion(texto: string): {
         json = JSON.parse(t);
     }
     catch { }
-    const intento = json && esPostman(json) ? { f: "postman", r: leerPostman(t) }
-        : json && esInsomnia(json) ? { f: "insomnia", r: leerInsomnia(t) }
-            : json && esHar(json) ? { f: "har", r: leerHar(t) }
-                : json && esOpenApi(json) ? { f: "openapi", r: leerOpenApi(t) }
+    const intento = json && esPostman(json) ? { f: "postman", r: leerPostman(t, TEXTOS_API_EN) }
+        : json && esInsomnia(json) ? { f: "insomnia", r: leerInsomnia(t, TEXTOS_API_EN) }
+            : json && esHar(json) ? { f: "har", r: leerHar(t, { textos: TEXTOS_API_EN }) }
+                : json && esOpenApi(json) ? { f: "openapi", r: leerOpenApi(t, TEXTOS_API_EN) }
                     : esBru(t) ? { f: "bruno", r: unBruSuelto(t) }
-                        : /^\s*(openapi|swagger)\s*:/m.test(t) ? { f: "openapi", r: leerOpenApi(t) }
-                            : { f: "curl", r: leerCurl(t) };
+                        : /^\s*(openapi|swagger)\s*:/m.test(t) ? { f: "openapi", r: leerOpenApi(t, TEXTOS_API_EN) }
+                            : { f: "curl", r: leerCurl(t, { textos: TEXTOS_API_EN }) };
     if (!intento.r.ok)
         return { ok: false, error: convEn(intento.r.error) };
     return { ok: true, coleccion: intento.r.coleccion, formato: intento.f, avisos: intento.r.avisos };
 }
 function unBruSuelto(t: string) {
-    const p = leerBru(t);
+    const p = leerBru(t, [], TEXTOS_API_EN);
     return p
         ? { ok: true as const, avisos: [], coleccion: { nombre: p.nombre, variables: [], peticiones: [p] } }
-        : leerColeccionBru([{ ruta: "pegado.bru", contenido: t }]);
+        : leerColeccionBru([{ ruta: "pegado.bru", contenido: t }], TEXTOS_API_EN);
 }
 server.tool("api_collection_convert", "Convert an API collection between formats, entirely offline. Reads Postman v2.1, Insomnia, Bruno .bru, OpenAPI 3.x / Swagger 2.0 (JSON or YAML), a browser HAR, or curl commands - the format is detected. Writes Postman, Bruno (as a file tree) or curl. Reports what cannot be translated (Postman/Bruno scripts, file fields, Insomnia templates) instead of dropping it silently.", {
     input: z.string().describe("The collection, specification or curl commands, as text"),
@@ -3287,19 +3442,19 @@ server.tool("api_code_generate", "Turn a request into pasteable code in one of e
     return ok({
         request: `${p.metodo} ${p.url}`,
         language,
-        code: generar(p, language),
+        code: generar(p, language, TEXTOS_API_EN),
         requestsAvailable: r.coleccion.peticiones.length,
     });
 });
-server.tool("api_breaking_changes", "Compare two OpenAPI specifications and say which changes BREAK a client that already exists - which is the question you actually ask before deploying, and the one a colour diff does not answer. Tells apart pairs that look identical in a diff: adding an OPTIONAL parameter breaks nothing, adding a REQUIRED one does; ADDING an enum value is safe, REMOVING one is not; dropping a query parameter is ignored, dropping a path one changes the URL. Every finding says why.", {
+server.tool("api_breaking_changes", "Compare two OpenAPI specifications and say which changes BREAK a client that already exists - which is the question you actually ask before deploying, and the one a colour diff does not answer. Tells apart pairs that look identical in a diff: adding an OPTIONAL parameter breaks nothing, adding a REQUIRED one does; ADDING an enum value is safe, REMOVING one is not; dropping a query parameter is ignored, dropping a path one changes the URL. Compares request AND response schemas at any depth (allOf, oneOf, nested objects, limits, null) and security requirements, global ones included; a change in a shared schema is reported once, with the other operations in alsoIn. What it could not compare is reported as a warning. Every finding says why.", {
     before: z.string().describe("The published specification (JSON or YAML)"),
     after: z.string().describe("The one you want to publish"),
     format: z.enum(["json", "markdown"]).default("json"),
 }, async ({ before, after, format }) => {
-    const a = leerEspec(before);
+    const a = leerEspec(before, TEXTOS_API_EN);
     if (!a.ok)
         return err(`before: ${convEn(a.error)}`);
-    const b = leerEspec(after);
+    const b = leerEspec(after, TEXTOS_API_EN);
     if (!b.ok)
         return err(`after: ${convEn(b.error)}`);
     const inf = comparar(a.espec, b.espec);
@@ -3686,7 +3841,7 @@ server.tool("db_migration_measure", "Before proposing a PostgreSQL migration, ME
         return err(abierta.error);
     const run = runDePglite(abierta.db);
     try {
-        const m = await medirMigracion(run as never, (t) => S.sqlImport.split(t), schema, migration);
+        const m = await medirMigracion(run as never, (t) => S.sqlImport.split(t, "postgres"), schema, migration);
         if (m.schemaError)
             return err(`The starting schema does not run in PostgreSQL, so there is nothing to measure on top of it: ${m.schemaError}`);
         if (!queries?.length)
@@ -3702,7 +3857,7 @@ server.tool("db_migration_measure", "Before proposing a PostgreSQL migration, ME
             const errSchema = schema.trim() ? (await runDespues(schema)).find((r) => r.error)?.error : undefined;
             let errMig: string | undefined;
             if (!errSchema)
-                for (const sentencia of S.sqlImport.split(migration)) {
+                for (const sentencia of S.sqlImport.split(migration, "postgres")) {
                     const e = (await runDespues(sentencia.sql)).find((r) => r.error)?.error;
                     if (e) {
                         errMig = e;
@@ -3952,16 +4107,16 @@ server.tool("os_banker", "Deadlock questions solved like Silberschatz ch. 7: wit
         return c.error;
     return csOk(c.m.banquero(e));
 });
-server.tool("automata_from_regex", "From a regular expression to automata, as in the Dragon book: the Thompson epsilon-NFA, the DFA by subset construction (with the set of NFA states behind each DFA state) and the minimal DFA by partition refinement, each as a transition table (\u2192 start, * accepting). Optionally tests words against it. Syntax: single-letter or digit symbols, | * + ? ( ) and \u03B5. Returns a link that shows every construction step.", {
+server.tool("automata_from_regex", "From a regular expression to automata, as in the Dragon book: the Thompson epsilon-NFA, the DFA by subset construction (with the set of NFA states behind each DFA state) and the minimal DFA by partition refinement, each as a transition table (\u2192 start, * accepting). Optionally tests words against it. Syntax: single-letter or digit symbols, | * + ? ( ) and \u03B5 (or \u03BB). \"+\" means one or more; for union use \"|\" (a note warns when a \"+\" looks like union). Returns a link that shows every construction step.", {
     regex: z.string().max(60).describe("E.g. \"(a|b)*abb\""),
-    words: z.array(z.string().max(60)).max(50).optional().describe("Words to test; \"\" or \"\u03B5\" is the empty word"),
+    words: z.array(z.string().max(60)).max(50).optional().describe("Words to test; \"\", \"\u03B5\" or \"\u03BB\" is the empty word"),
 }, async ({ regex, words }) => {
     const c = await csMod();
     if ("error" in c)
         return c.error;
     return csOk(c.m.automataDeRegex(regex, words ?? []));
 });
-server.tool("cyk_parse", "CYK membership for a context-free grammar in Chomsky normal form: the full triangular table (which variables derive each substring) and whether the word is in the language. Rules like \"S -> AB | BC\" one per line (\u2192 or ::= also work); single-character symbols, or space-separated words if any variable has several letters. Says which rule is not in CNF if one is not. Returns a link that fills the table cell by cell.", {
+server.tool("cyk_parse", "CYK membership for a context-free grammar in Chomsky normal form: the full triangular table (which variables derive each substring) and whether the word is in the language. Rules like \"S -> AB | BC\" one per line (\u2192 or ::= also work); single-character symbols, or space-separated words if any variable has several letters; \u03B5 or \u03BB is the empty word. Says which rule is not in CNF if one is not. Returns a link that fills the table cell by cell.", {
     grammar: z.string().max(2000).describe("One rule per line, first left side is the start symbol. E.g. \"S -> AB | BC\nA -> BA | a\nB -> CC | b\nC -> AB | a\""),
     word: z.string().max(60).describe("The word, e.g. \"baaba\" (or space-separated tokens)"),
 }, async ({ grammar, word }) => {
@@ -4002,7 +4157,7 @@ server.registerTool("forecast", {
 const triajeMod = diferido(() => import("./ml-triaje.mjs"));
 server.registerTool("ml_triage", {
     title: "Triage a CSV for machine learning: task, data problems, models vs a baseline",
-    description: "Before training anything on a table: give a CSV and the target column, and get what kind of problem it is (binary classification or regression), what is wrong with the data \u2014 class imbalance, constant columns, gaps, identifier columns, high-cardinality categories and LEAKS (a column that alone predicts the target) \u2014 and how four models (linear, decision tree, random forest, gradient boosting) score in k-fold cross-validation NEXT TO THE BASELINE (majority class or mean), with the fold-to-fold spread. It says plainly when no model beats the baseline. Prefer `path`: the data then never enters the conversation. Deterministic (seeded); nothing leaves the machine.",
+    description: "Before training anything on a table: give a CSV and the target column, and get what kind of problem it is (binary classification or regression), what is wrong with the data \u2014 class imbalance, constant columns, gaps, identifier columns, high-cardinality categories and LEAKS (a column that alone predicts the target) \u2014 and how four models (linear, decision tree, random forest, gradient boosting) score in k-fold cross-validation (by groups if several rows belong to the same customer or patient, in time order if the rows are ordered in time) NEXT TO THE BASELINE (majority class or mean), with the fold-to-fold spread. It says plainly when no model beats the baseline. Prefer `path`: the data then never enters the conversation. Deterministic (seeded); nothing leaves the machine.",
     inputSchema: {
         path: z.string().min(1).optional().describe("Path to the CSV file (header in the first line; separator , ; or tab). Alternative to csv"),
         csv: z.string().max(5000000).optional().describe("The CSV pasted, if there is no file. Alternative to path"),
@@ -4504,7 +4659,7 @@ server.tool("saml_audit", "Audit a SAML message: paste it as raw XML, as the bas
     const r = await c.m.analizarSaml(input);
     return r ? ok(samlEn(r)) : err("Could not decode that as SAML (XML, base64 POST or deflated Redirect).");
 });
-server.tool("agent_config_audit", "Audit the configuration an AI coding agent runs with, before you trust a repo or install something: Claude Code settings (hooks, permissions like Bash(*), bypass mode, environment variables that redirect the API), MCP server configs for any client (shell servers, unpinned packages, privileged Docker, plain HTTP, auto-approval), VS Code tasks that run when a folder opens and auto-approve settings, Codex and Gemini CLI configs, environment files, and instruction text (CLAUDE.md, AGENTS.md, skills, subagents) carrying hidden Unicode, instruction-override or fake-authority phrasing, data leaks through image links, or download-and-execute commands. Findings that run WITHOUT anyone approving (a hook, a task on open) come first in `runsWithoutAsking`.", { files: FICHEROS.describe("Config and instruction files with their real paths, e.g. {\"path\": \".claude/settings.json\", \"content\": \"...\"}") }, async ({ files }) => {
+server.tool("agent_config_audit", "Audit the configuration an AI coding agent runs with, before you trust a repo or install something: Claude Code settings (hooks, permissions like Bash(*), bypass mode, environment variables that redirect the API), MCP server configs for any client (shell servers, unpinned packages, privileged Docker, plain HTTP, auto-approval), VS Code tasks that run when a folder opens and auto-approve settings, Codex and Gemini CLI configs, Cursor hooks, dev containers, npm install scripts and .npmrc, git hooks and .git/config, direnv and mise, environment files, and instruction text (CLAUDE.md, AGENTS.md, skills, subagents) carrying hidden Unicode, instruction-override or fake-authority phrasing, data leaks through image links, or download-and-execute commands. Findings that run WITHOUT anyone approving (a hook, a task on open, an install script) come first in `runsWithoutAsking`, each with `when` (on-open, while-working, on-install, on-git-operation). No findings does not mean the repo is safe: source code, dependencies and build tools (Gradle, Maven, Make, setup.py) are not read.", { files: FICHEROS.describe("Config and instruction files with their real paths, e.g. {\"path\": \".claude/settings.json\", \"content\": \"...\"}") }, async ({ files }) => {
     const c = await seguridadMod();
     if ("error" in c)
         return c.error;
@@ -4598,10 +4753,10 @@ server.tool("regex_redos_check", "Check a regex for catastrophic backtracking (R
         reason: d.motivo,
     });
 });
-const VERSIONES_K8S = ["1.33", "1.34", "1.35", "1.36", "1.37"] as const;
-server.tool("k8s_manifest_check", "Will the cluster accept these Kubernetes manifests? Validates them against the OFFICIAL schema of the Kubernetes version you target (1.33\u20131.37; checked against kubeconform --strict): unknown fields with the one you probably meant (a typo in livenessProbe silently leaves the pod without a probe), wrong types (\"80\" where an integer goes), missing required fields, removed APIs with what to migrate to. And Pod Security Standards, ported from the official admission controller: the highest level each workload meets, what it violates (the controller's own check ids), and whether its namespace's pod-security.kubernetes.io labels would reject it. If you include RBAC (Roles, Bindings, ServiceAccounts), what each pod could do if compromised: read secrets, exec into pods, escalate\u2026. And reliability checks in the style of kube-score (probes, resources, :latest images, replicas without a PodDisruptionBudget\u2026), which do not affect acceptance. Not covered: CEL rules, formats, CRDs (reported as not validated). For who-can-reach-whom, use k8s_network_reach.", {
+const VERSIONES_K8S = ["1.34", "1.35", "1.36", "1.37", "1.38"] as const;
+server.tool("k8s_manifest_check", "Will the cluster accept these Kubernetes manifests? Validates them against the OFFICIAL schema of the Kubernetes version you target (1.34\u20131.38; checked against kubeconform --strict): unknown fields with the one you probably meant (a typo in livenessProbe silently leaves the pod without a probe), wrong types (\"80\" where an integer goes), missing required fields, removed APIs with what to migrate to. And Pod Security Standards, ported from the official admission controller: the highest level each workload meets, what it violates (the controller's own check ids), and whether its namespace's pod-security.kubernetes.io labels would reject it. If you include RBAC (Roles, Bindings, ServiceAccounts), what each pod could do if compromised: read secrets, exec into pods, escalate\u2026. And reliability checks in the style of kube-score (probes, resources, :latest images, replicas without a PodDisruptionBudget\u2026), which do not affect acceptance. Not covered: CEL rules, formats, CRDs (reported as not validated). For who-can-reach-whom, use k8s_network_reach.", {
     manifests: z.string().min(1).max(5000000).describe("Kubernetes YAML, several documents separated by ---"),
-    kubernetesVersion: z.enum(VERSIONES_K8S).default("1.37").describe("Target cluster version"),
+    kubernetesVersion: z.enum(VERSIONES_K8S).default("1.38").describe("Target cluster version"),
     podSecurityLevel: z.enum(["baseline", "restricted"]).default("restricted").describe("Level to list violations against"),
 }, async ({ manifests, kubernetesVersion, podSecurityLevel }) => {
     const [c, e] = [await seguridadMod(), await esquemasK8sMod()];
@@ -4633,7 +4788,7 @@ server.tool("k8s_manifest_check", "Will the cluster accept these Kubernetes mani
 const MES = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "YYYY-MM");
 server.registerTool("pension_base", {
     title: "Spanish retirement pension: regulatory base and percentage",
-    description: "Compute the regulatory base (base reguladora) of a Spanish contributory retirement pension (General Scheme) from the monthly contribution bases, the way the law does it and models usually get wrong: BOTH systems while they coexist (the new one with its 2026-2036 calendar and the previous 300-month one, the higher wins), gaps filled with the minimum base (48 months at 100 %, then 50 %; improved for women under DT 41.\u00AA), the older bases updated with the INE CPI, and the best months chosen. With the days contributed it also gives the percentage and the monthly pension. Each warning says what was assumed. It explains how the number is made; the official simulator of the Social Security has the full record.",
+    description: "Compute the regulatory base (base reguladora) of a Spanish contributory retirement pension (General Scheme) from the monthly contribution bases, the way the law does it and models usually get wrong: BOTH systems while they coexist (the new one with its 2026-2036 calendar and the previous 300-month one, the higher wins), gaps filled with the minimum base (48 months at 100 %, then 50 %; improved for women under DT 41.\u00AA), the older bases updated with the INE CPI, and the best months chosen. With the days contributed it also gives the percentage and the monthly pension, capped at the maximum pension of the retirement year (uncappedMonthlyPension keeps the figure before the cap). Each warning says what was assumed. It explains how the number is made; the official simulator of the Social Security has the full record.",
     inputSchema: {
         retirementMonth: MES.describe("Month of retirement (the hechoCausante), YYYY-MM"),
         bases: z.record(z.string().regex(/^\d{4}-\d{2}$/), z.number().min(0).nullable()).refine((b) => Object.keys(b).length > 0, "At least one month")

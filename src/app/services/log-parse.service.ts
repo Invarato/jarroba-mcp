@@ -86,6 +86,27 @@ function utc(y: number, mo: number, d: number, h: number, mi: number, s: number,
     const base = Date.UTC(y, mo, d, h, mi, s, ms);
     return tz == null ? base : base - tz * 60000;
 }
+function anioProbable(mes: number, dia: number): number {
+    const ahora = Date.now(), y = new Date(ahora).getUTCFullYear();
+    return Date.UTC(y, mes, dia) > ahora + 2 * 86400000 ? y - 1 : y;
+}
+function epochMs(texto: string): number | null {
+    if (!/^\d+(\.\d+)?$/.test(texto))
+        return null;
+    const n = Number(texto);
+    const ms = n < 100000000000 ? n * 1000 : n < 100000000000000 ? n : n < 100000000000000000 ? n / 1000 : n / 1000000;
+    return Math.round(ms);
+}
+function fechaDeCampo(v: string): number | null {
+    const e = epochMs(v);
+    if (e != null)
+        return e;
+    const iso = findTs(v, "iso");
+    if (iso?.start === 0 && iso.ts != null)
+        return iso.ts;
+    const p = Date.parse(v);
+    return Number.isNaN(p) ? (findTs(v)?.ts ?? null) : p;
+}
 const TS_PATTERNS: TsPattern[] = [
     {
         id: "iso",
@@ -113,13 +134,39 @@ const TS_PATTERNS: TsPattern[] = [
         parse: m => +m[1] * 1000 + fracMs(m[2]),
     },
     {
+        id: "slash",
+        re: /(?<!\d)(\d{4})\/(\d{2})\/(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,9}))?/,
+        parse: m => utc(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], fracMs(m[7]), null),
+    },
+    {
+        id: "dmy",
+        re: /(?<![\d/])(\d{1,2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?/,
+        parse: m => {
+            const mo = MONTHS[m[2].toLowerCase()];
+            return mo == null ? null : utc(+m[3], mo, +m[1], +m[4], +m[5], +m[6], fracMs(m[7]), null);
+        },
+    },
+    {
+        id: "ctime",
+        re: /[A-Z][a-z]{2} ([A-Z][a-z]{2}) {1,2}(\d{1,2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))? (\d{4})\b/,
+        parse: m => {
+            const mo = MONTHS[m[1].toLowerCase()];
+            return mo == null ? null : utc(+m[7], mo, +m[2], +m[3], +m[4], +m[5], fracMs(m[6]), null);
+        },
+    },
+    {
+        id: "klog",
+        re: /^[IWEF](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{6})(?=\s)/,
+        parse: m => utc(anioProbable(+m[1] - 1, +m[2]), +m[1] - 1, +m[2], +m[3], +m[4], +m[5], fracMs(m[6]), null),
+    },
+    {
         id: "bsd",
         re: /([A-Za-z]{3})\s{1,2}(\d{1,2})\s(\d{2}):(\d{2}):(\d{2})/,
         parse: m => {
             const mo = MONTHS[m[1].toLowerCase()];
             if (mo == null)
                 return null;
-            return utc(new Date().getUTCFullYear(), mo, +m[2], +m[3], +m[4], +m[5], 0, 0);
+            return utc(anioProbable(mo, +m[2]), mo, +m[2], +m[3], +m[4], +m[5], 0, 0);
         },
     },
     {
@@ -169,7 +216,7 @@ function zoneWallMs(ms: number, timeZone: string): number | null {
         let h = g("hour");
         if (h === 24)
             h = 0;
-        return Date.UTC(g("year"), g("month") - 1, g("day"), h, g("minute"), g("second"), 0);
+        return Date.UTC(g("year"), g("month") - 1, g("day"), h, g("minute"), g("second"), ((Math.trunc(ms) % 1000) + 1000) % 1000);
     }
     catch {
         return null;
@@ -261,12 +308,23 @@ const LEVEL_ALIAS: Record<string, LogLevel> = {
 const LEVEL_WORDS = Object.keys(LEVEL_ALIAS).filter(w => w.length > 1).join("|");
 const LEVEL_MARKED = new RegExp(`[[(|<]\\s*(${LEVEL_WORDS})\\s*[\\])|>]|\\b(${LEVEL_WORDS})\\s*:`, "i");
 const LEVEL_BARE = new RegExp(`\\b(${LEVEL_WORDS})\\b`, "i");
+const NET_CONSOLA = /^(trce|dbug|info|warn|fail|crit): (\S+)\[(-?\d+)\](?:\s+(\S.*))?$/;
+const NIVEL_NET: Record<string, LogLevel> = { trce: "trace", dbug: "debug", info: "info", warn: "warn", fail: "error", crit: "fatal" };
+const COLOR = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\^_])/g;
+function sinColores(lines: string[]): string[] {
+    return lines.some(l => l.includes("\u001B")) ? lines.map(l => (l.includes("\u001B") ? l.replace(COLOR, "") : l)) : lines;
+}
+const NIVEL_TRAS_COLUMNA = new RegExp(`^(?:\\]?\\s*\\[[\\w-]*:(${LEVEL_WORDS})\\d?\\]|\\s*[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\s+(${LEVEL_WORDS})\\b)`, "i");
 interface LevelHit {
     level: LogLevel;
     text: string;
     end: number;
 }
 function findLevel(line: string, tsEnd = 0): LevelHit | null {
+    const tras = NIVEL_TRAS_COLUMNA.exec(line.slice(tsEnd, tsEnd + 80));
+    const lvTras = tras && LEVEL_ALIAS[(tras[1] ?? tras[2]).toLowerCase()];
+    if (tras && lvTras)
+        return { level: lvTras, text: tras[1] ?? tras[2], end: tsEnd + tras[0].length };
     const after = line.slice(tsEnd, tsEnd + 40);
     const bare = LEVEL_BARE.exec(after);
     if (bare && bare.index <= 12) {
@@ -284,6 +342,7 @@ function findLevel(line: string, tsEnd = 0): LevelHit | null {
     }
     return null;
 }
+const LEVEL_KLOG: Record<string, LogLevel> = { I: "info", W: "warn", E: "error", F: "fatal" };
 function levelFromSeverity(sev: number): LogLevel {
     if (sev <= 2)
         return "fatal";
@@ -311,6 +370,24 @@ export function normalizeLevel(text: string): LogLevel | null {
 const JSON_TS_KEYS = ["timestamp", "time", "ts", "@timestamp", "eventTime", "date", "datetime", "asctime"];
 const JSON_LEVEL_KEYS = ["level", "severity", "lvl", "levelname", "log.level", "levelStr", "loglevel", "severityText"];
 const JSON_MSG_KEYS = ["message", "msg", "text", "event", "log", "body", "short_message"];
+const NIVEL_MONGO: Record<string, string> = { F: "fatal", E: "error", W: "warn", I: "info", D: "debug" };
+function normalizarClaves(o: Record<string, unknown>): Record<string, unknown> {
+    const t = o["t"], s = o["s"];
+    if (t && typeof t === "object" && "$date" in t && typeof s === "string" && NIVEL_MONGO[s[0]]) {
+        const { t: _t, s: _s, ...resto } = o;
+        return { timestamp: (t as Record<string, unknown>)["$date"], level: NIVEL_MONGO[s[0]], ...resto };
+    }
+    if (typeof o["@t"] === "string" && ("@m" in o || "@mt" in o || "@l" in o || "@x" in o)) {
+        const { "@t": ts, "@l": l, "@m": m, "@x": x, ...resto } = o;
+        const plantilla = typeof o["@mt"] === "string" ? o["@mt"] : null;
+        const texto = m ?? plantilla?.replace(/\{[@$]?(\w+)(?:[,:][^{}]*)?\}/g, (hueco, k: string) => {
+            const v = o[k];
+            return v == null ? hueco : typeof v === "object" ? JSON.stringify(v) : String(v);
+        });
+        return { timestamp: ts, level: l ?? "Information", ...(texto != null ? { message: texto } : {}), ...(x != null ? { exception: x } : {}), ...resto };
+    }
+    return o;
+}
 function escalar(v: unknown): string | null {
     return v != null && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")
         ? String(v) : null;
@@ -444,6 +521,7 @@ const CONT_MARKS: RegExp[] = [
     /^\s*goroutine \d+ \[/,
     /^\s+\/.*\.go:\d+/,
     /^\s+at\s/,
+    /^[}\])]+[,;]?\s*$/,
     /^\s*\^+\s*$/,
 ];
 export function looksLikeContinuation(line: string): boolean {
@@ -554,12 +632,13 @@ export class LogParseService {
     parse(text: string, opts: ParseOpts = {}): ParseResult {
         return this.parseLines(this.splitLines(text), opts);
     }
-    parseLines(origen: string[], opts: ParseOpts = {}): ParseResult {
+    parseLines(crudas: string[], opts: ParseOpts = {}): ParseResult {
+        const origen = sinColores(crudas);
         const maxEvents = opts.maxEvents ?? DEFAULT_MAX_EVENTS;
         const maxEventLines = opts.maxEventLines ?? DEFAULT_MAX_EVENT_LINES;
         const env = opts.desenvolver === false ? null : detectarEnvoltorio(origen);
         const d = env ? desenvolver(origen, env) : null;
-        const lines = d ? d.lineas : origen;
+        const lines = d ? sinColores(d.lineas) : origen;
         const detectado = opts.format
             ? { ...this.detect(lines, opts.eventStart), format: opts.format }
             : this.detect(lines, opts.eventStart);
@@ -575,7 +654,7 @@ export class LogParseService {
                 return;
             const ev = this.buildEvent(cur.buf, cur.start + 1, info, opts);
             if (d)
-                this.aplicarEnvoltorio(ev, d, cur.start, cur.start + cur.buf.length - 1, opts);
+                this.aplicarEnvoltorio(ev, d, cur.start, cur.start + cur.buf.length - 1, info, opts);
             events.push(ev);
             cur = null;
         };
@@ -583,7 +662,8 @@ export class LogParseService {
             const line = lines[i];
             if (cur && cur.buf.length >= maxEventLines)
                 flush();
-            const starts = cur === null ? true : this.startsEvent(line, info, opts);
+            const otro = !!d?.origen && cur !== null && d.origen[i] !== d.origen[i - 1];
+            const starts = cur === null || otro ? true : d?.inicio && !opts.eventStart ? d.inicio[i] : this.startsEvent(line, info, opts);
             if (starts) {
                 flush();
                 if (events.length >= maxEvents) {
@@ -602,16 +682,24 @@ export class LogParseService {
             cur = null;
         return { events, info, lines: origen.length, truncated };
     }
-    private aplicarEnvoltorio(ev: LogEvent, d: ReturnType<typeof desenvolver>, desde: number, hasta: number, opts: ParseOpts): void {
+    private aplicarEnvoltorio(ev: LogEvent, d: ReturnType<typeof desenvolver>, desde: number, hasta: number, info: ParseInfo, opts: ParseOpts): void {
         ev.line = d.ini[desde] + 1;
         ev.span = d.fin[hasta] - d.ini[desde] + 1;
         const m = d.meta[desde];
         if (!m)
             return;
+        if (m.manda) {
+            ev.ts = null;
+            ev.level = null;
+            if (info.format === "plain")
+                ev.message = ev.raw;
+        }
         if (ev.ts == null && m.ts != null) {
-            ev.ts = m.ts + (opts.offsetMs ?? 0);
+            const sinZona = m.manda && opts.sourceZone && !hasExplicitZone(m.tsText ?? "");
+            const t = sinZona ? wallToUtc(m.ts, opts.sourceZone!) : m.ts;
+            ev.ts = t == null ? null : t + (opts.offsetMs ?? 0);
             ev.tsText = m.tsText ?? "";
-            if (!isUsableInstant(ev.ts))
+            if (ev.ts != null && !isUsableInstant(ev.ts))
                 ev.ts = null;
         }
         if (ev.level == null && m.level) {
@@ -632,16 +720,20 @@ export class LogParseService {
             return line.trimStart().startsWith("{");
         if (looksLikeContinuation(line))
             return false;
+        if ((info.format === "clf" || info.format === "combined") && CLF.test(line))
+            return true;
         if (info.tsPattern) {
             const hit = findTs(line, info.tsPattern);
-            return !!hit && hit.start <= 8;
+            if (hit?.id === "clf")
+                return /^[^"[]*\[?$/.test(line.slice(0, hit.start));
+            return !!hit && hit.start <= (hit.id === "dmy" ? 11 : 8);
         }
         if (info.format === "syslog5424")
             return RFC5424.test(line);
         if (info.format === "syslog3164")
             return RFC3164.test(line);
         if (info.format === "clf" || info.format === "combined")
-            return CLF.test(line);
+            return false;
         if (info.format === "logfmt")
             return parseLogfmt(line) !== null;
         return true;
@@ -663,28 +755,30 @@ export class LogParseService {
         };
         if (opts.source)
             ev.source = opts.source;
-        switch (info.format) {
-            case "json":
-                this.fillJson(ev, raw, head);
-                break;
-            case "syslog5424":
-                this.fillRfc5424(ev, head);
-                break;
-            case "syslog3164":
-                this.fillRfc3164(ev, head);
-                break;
-            case "clf":
-            case "combined":
-                this.fillClf(ev, head);
-                break;
-            case "logfmt":
-                this.fillLogfmt(ev, head);
-                break;
-            default:
-                this.fillPlain(ev, head, info.tsPattern);
-                break;
-        }
-        if (info.format !== "json")
+        const net = info.format === "plain" && this.fillNet(ev, buf, info.tsPattern);
+        if (!net)
+            switch (info.format) {
+                case "json":
+                    this.fillJson(ev, raw, head);
+                    break;
+                case "syslog5424":
+                    this.fillRfc5424(ev, head);
+                    break;
+                case "syslog3164":
+                    this.fillRfc3164(ev, head);
+                    break;
+                case "clf":
+                case "combined":
+                    this.fillClf(ev, head);
+                    break;
+                case "logfmt":
+                    this.fillLogfmt(ev, head);
+                    break;
+                default:
+                    this.fillPlain(ev, head, info.tsPattern);
+                    break;
+            }
+        if (info.format !== "json" && !net)
             ev.message += rest;
         if (ev.ts != null && opts.sourceZone && !hasExplicitZone(ev.tsText)) {
             ev.ts = wallToUtc(ev.ts, opts.sourceZone);
@@ -695,6 +789,25 @@ export class LogParseService {
             ev.ts = null;
         return ev;
     }
+    private fillNet(ev: LogEvent, buf: string[], tsPattern: string | null): boolean {
+        const ts = tsPattern ? findTs(buf[0], tsPattern) : null;
+        const m = NET_CONSOLA.exec(buf[0].slice(ts?.end ?? 0).replace(/^[\]\s]+/, ""));
+        if (!m)
+            return false;
+        if (ts) {
+            ev.ts = ts.ts;
+            ev.tsText = ts.text;
+        }
+        ev.level = NIVEL_NET[m[1]];
+        ev.levelText = m[1];
+        ev.fields = { category: m[2], eventId: m[3] };
+        const cuerpo = buf.slice(1).map(l => l.replace(/^ {6}/, ""));
+        if (m[4])
+            cuerpo.unshift(m[4]);
+        ev.message = cuerpo.join("\n").trim() || `${m[2]}[${m[3]}]`;
+        inlineFields(cuerpo[0] ?? "", ev.fields);
+        return true;
+    }
     private fillPlain(ev: LogEvent, head: string, tsPattern: string | null): void {
         const ts = findTs(head, tsPattern);
         let cut = 0;
@@ -703,11 +816,13 @@ export class LogParseService {
             ev.tsText = ts.text;
             cut = ts.end;
         }
-        const lv = findLevel(head, cut);
+        const lv = ts?.id === "klog" ? { level: LEVEL_KLOG[head[0]], text: head[0], end: cut } : findLevel(head, cut);
         if (lv) {
             ev.level = lv.level;
             ev.levelText = lv.text;
-            cut = Math.max(cut, lv.end);
+            const esProsa = (ts?.id === "slash" || ts?.id === "dmy") && head[lv.end] !== "]";
+            if (!esProsa)
+                cut = Math.max(cut, lv.end);
         }
         ev.message = head.slice(cut).replace(/^[\s\-|:\]]+/, "");
         if (ev.message === "")
@@ -717,7 +832,7 @@ export class LogParseService {
     private fillJson(ev: LogEvent, raw: string, head: string): void {
         let obj: Record<string, unknown> | null = null;
         try {
-            const parsed: unknown = JSON.parse(raw.trim());
+            const parsed: unknown = JSON.parse(raw.trim().replace(/\\u001b\[[\d;]*m/gi, ""));
             if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
                 obj = parsed as Record<string, unknown>;
         }
@@ -729,17 +844,12 @@ export class LogParseService {
             return;
         }
         const flat: Record<string, string> = {};
+        obj = normalizarClaves(obj);
         flatten(obj, "", flat);
         const t = pick(obj, JSON_TS_KEYS) ?? pick(flat as Record<string, unknown>, JSON_TS_KEYS);
         if (t) {
             ev.tsText = t.value;
-            const n = Number(t.value);
-            if (Number.isFinite(n) && /^\d+(\.\d+)?$/.test(t.value))
-                ev.ts = t.value.length <= 11 ? n * 1000 : n;
-            else {
-                const p = Date.parse(t.value);
-                ev.ts = Number.isNaN(p) ? null : p;
-            }
+            ev.ts = fechaDeCampo(t.value);
             delete flat[t.key];
         }
         const l = pick(obj, JSON_LEVEL_KEYS) ?? pick(flat as Record<string, unknown>, JSON_LEVEL_KEYS);
@@ -847,8 +957,7 @@ export class LogParseService {
         for (const k of JSON_TS_KEYS) {
             if (fields[k] != null) {
                 ev.tsText = fields[k];
-                const p = Date.parse(fields[k]);
-                ev.ts = Number.isNaN(p) ? (findTs(fields[k])?.ts ?? null) : p;
+                ev.ts = fechaDeCampo(fields[k]);
                 delete fields[k];
                 break;
             }

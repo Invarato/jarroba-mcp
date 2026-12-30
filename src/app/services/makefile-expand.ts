@@ -6,6 +6,7 @@ export interface DefVar {
     linea: number;
     origen: "fichero" | "linea-de-comandos" | "entorno" | "automatica" | "por-defecto";
     crudo?: string;
+    suma?: boolean;
 }
 export type TablaVars = Map<string, DefVar>;
 export type GravedadMk = "error" | "aviso" | "info";
@@ -42,7 +43,7 @@ function diag(ctx: CtxExpand, gravedad: GravedadMk, regla: ReglaDiagMk, datos: D
 export function palabras(s: string): string[] {
     return s.split(/\s+/).filter(w => w.length > 0);
 }
-function globARegex(patron: string): RegExp {
+export function globARegex(patron: string): RegExp {
     let re = "";
     for (let i = 0; i < patron.length; i++) {
         const c = patron[i];
@@ -143,6 +144,9 @@ const ARIDAD: Record<string, number> = {
     firstword: 1,
     lastword: 1,
     wildcard: 1,
+    let: 3,
+    flavor: 1,
+    intcmp: 5,
     shell: 1,
     error: 1,
     warning: 1,
@@ -225,7 +229,7 @@ function valorDe(nombre: string, ctx: CtxExpand, prof: number): string {
     if (nombre.length === 2 && (nombre[1] === "D" || nombre[1] === "F")) {
         const base = ctx.auto?.[nombre[0]];
         if (base !== undefined) {
-            return palabras(base).map(w => nombre[1] === "D" ? dirDe(w) : baseDe(w)).join(" ");
+            return palabras(base).map(w => nombre[1] === "D" ? (dirDe(w).replace(/(.)\/$/, "$1")) : baseDe(w)).join(" ");
         }
     }
     const def = ctx.vars.get(nombre);
@@ -356,6 +360,8 @@ function llamarFuncion(nombre: string, resto: string, ctx: CtxExpand, prof: numb
             if (!def)
                 return "";
             const salvados: (DefVar | undefined)[] = [];
+            const cero = ctx.vars.get("0");
+            ctx.vars.set("0", { nombre: "0", sabor: "simple", valor: nomb, linea: ctx.linea ?? 0, origen: "automatica" });
             for (let k = 1; k < crudos.length && k <= 9; k++) {
                 const clave = String(k);
                 salvados[k] = ctx.vars.get(clave);
@@ -370,6 +376,10 @@ function llamarFuncion(nombre: string, resto: string, ctx: CtxExpand, prof: numb
                 else
                     ctx.vars.delete(clave);
             }
+            if (cero)
+                ctx.vars.set("0", cero);
+            else
+                ctx.vars.delete("0");
             return r;
         }
         case "value": {
@@ -379,6 +389,35 @@ function llamarFuncion(nombre: string, resto: string, ctx: CtxExpand, prof: numb
         case "origin": {
             const d = ctx.vars.get(ex(0).trim());
             return d ? ORIGEN_MAKE[d.origen] : "undefined";
+        }
+        case "flavor": {
+            const d = ctx.vars.get(ex(0).trim());
+            return !d ? "undefined" : d.sabor === "recursiva" ? "recursive" : "simple";
+        }
+        case "intcmp": {
+            const a = Number(ex(0).trim()), b = Number(ex(1).trim());
+            if (!Number.isInteger(a) || !Number.isInteger(b))
+                return "";
+            if (args.length <= 2)
+                return a === b ? String(a) : "";
+            return a < b ? ex(2) : a === b ? ex(3) : ex(args.length > 4 ? 4 : 3);
+        }
+        case "let": {
+            const nombres = palabras(ex(0)), valores = palabras(ex(1));
+            const previos = nombres.map(n => ctx.vars.get(n));
+            nombres.forEach((n, k) => ctx.vars.set(n, {
+                nombre: n,
+                sabor: "simple",
+                linea: ctx.linea ?? 0,
+                origen: "automatica",
+                valor: k === nombres.length - 1 ? valores.slice(k).join(" ") : valores[k] ?? "",
+            }));
+            const r = ex(2);
+            nombres.forEach((n, k) => { const v = previos[k]; if (v)
+                ctx.vars.set(n, v);
+            else
+                ctx.vars.delete(n); });
+            return r;
         }
         case "shell": {
             const cmd = ex(0).trim();

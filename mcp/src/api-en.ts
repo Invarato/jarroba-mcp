@@ -1,4 +1,4 @@
-import type { Hallazgo as SecretoApi, CodigoConv, MsgConv } from "../../src/app/services/api-ir";
+import type { Hallazgo as SecretoApi, CodigoConv, MsgConv, TextosApi } from "../../src/app/services/api-ir";
 import type { Informe, Cambio, ReglaDiff, TextosInforme, Gravedad as GravedadApi } from "../../src/app/services/api-diff";
 const DONDE: Record<string, string> = { variable: "variable", cabecera: "header", query: "query", cuerpo: "body", auth: "auth" };
 export const secretosEn = (hs: SecretoApi[]) => hs.map((h) => ({
@@ -7,6 +7,18 @@ export const secretosEn = (hs: SecretoApi[]) => hs.map((h) => ({
     name: h.nombre,
     maskedSample: h.muestra,
 }));
+export const TEXTOS_API_EN: TextosApi = {
+    coleccionDe: (f) => `${f} collection`,
+    importadoDe: (f) => `Imported from ${f}`,
+    peticion: (n) => `Request ${n}`,
+    sinNombre: "(no name)",
+    carpeta: "(folder)",
+    apiSinTitulo: "Untitled API",
+    respondio: (e) => `Answered ${e}`,
+    obsoleta: "DEPRECATED in the specification.",
+    notaMultipart: (c) => (c ? `Multipart body with: ${c} — attach the files by hand.` : "Multipart body with no fields \u2014 attach the files by hand."),
+    notaBinario: (f) => (f ? `Binary body (${f}): its content is not in the request.` : "Binary body: its content is not in the request."),
+};
 const GRAVEDAD: Record<GravedadApi, string> = { rompe: "breaking", aviso: "warning", info: "info" };
 const REGLA: Record<ReglaDiff, string> = {
     "operacion-eliminada": "operation-removed",
@@ -41,6 +53,37 @@ const REGLA: Record<ReglaDiff, string> = {
     "seguridad-esquema-eliminado": "security-scheme-removed",
     "seguridad-esquema-nuevo": "security-scheme-added",
     "servidor-cambiado": "server-changed",
+    "seguridad-alternativa-eliminada": "security-alternative-removed",
+    "seguridad-alternativa-nueva": "security-alternative-added",
+    "seguridad-ambito-nuevo": "security-scope-added",
+    "param-ruta-renombrado": "path-parameter-renamed",
+    "param-escritura-cambiada": "parameter-serialization-changed",
+    "cuerpo-cambia-de-tipo": "request-body-type-changed",
+    "cuerpo-cerrado": "additional-fields-forbidden",
+    "campo-rechazado": "field-now-rejected",
+    "nulo-no-admitido": "null-no-longer-accepted",
+    "limite-mas-estricto": "constraint-tightened",
+    "limite-relajado": "constraint-relaxed",
+    "patron-cambiado": "pattern-changed",
+    "formato-cambiado": "format-changed",
+    "tipo-compatible": "type-changed-compatibly",
+    "variante-eliminada": "variant-removed",
+    "variante-nueva": "variant-added",
+    "resp-cambia-de-tipo": "response-type-changed",
+    "resp-campo-cambia-de-tipo": "response-field-type-changed",
+    "resp-campo-eliminado": "response-field-removed",
+    "resp-campo-pasa-a-opcional": "response-field-became-optional",
+    "resp-campo-nuevo": "response-field-added",
+    "resp-puede-ser-nulo": "response-may-be-null",
+    "resp-enum-valor-nuevo": "response-enum-value-added",
+    "resp-enum-abierto": "response-enum-opened",
+    "resp-limite-relajado": "response-constraint-relaxed",
+    "resp-variante-nueva": "response-variant-added",
+    "resp-content-type-eliminado": "response-content-type-removed",
+    "resp-cabecera-eliminada": "response-header-removed",
+    "esquema-sin-comparar": "schema-not-compared",
+    "ref-sin-seguir": "reference-not-followed",
+    "partes-sin-comparar": "parts-not-compared",
 };
 export const reglaApiEn = (r: ReglaDiff) => REGLA[r];
 export const informeApiEn = (i: Informe) => ({
@@ -54,6 +97,7 @@ export const informeApiEn = (i: Informe) => ({
         rule: reglaApiEn(c.regla),
         severity: GRAVEDAD[c.gravedad],
         operation: c.operacion === "(global)" ? "(global)" : c.operacion,
+        ...(c.tambienEn ? { alsoIn: c.tambienEn.slice(0, 20), alsoInCount: c.tambienEn.length } : {}),
         detail: cambioApiEn(c).detail,
         ...(cambioApiEn(c).why ? { why: cambioApiEn(c).why } : {}),
     })),
@@ -102,10 +146,14 @@ const CONV: Record<CodigoConv, (d: Record<string, string | number>) => string> =
     "bruno-scripts": d => s(d, "primeros")
         ? `«${s(d, "peticion")}»: has ${s(d, "primeros")} and ${s(d, "ultimo")}. It is JavaScript code and is not translated; it stays out of the conversion.`
         : `«${s(d, "peticion")}»: has ${s(d, "ultimo")}. It is JavaScript code and is not translated; it stays out of the conversion.`,
+    "auth-no-traducida": d => `${s(d, "n")} request(s) authenticate with «${s(d, "esquema")}», which cannot be translated: they come out without authentication.`,
+    "curl-fichero-datos": d => `Request ${s(d, "n")}: the body is in the file «${s(d, "fichero")}», not in the command. The generated code leaves it as a comment: you have to read it yourself.`,
     "openapi-ref-externa": d => `«${s(d, "ref")}» is an external reference: it is not resolved (it would need to go out to the network).`,
 };
 export const convEn = (m: MsgConv): string => CONV[m.que](m.datos ?? {});
 type DatosDiff = Record<string, string | number>;
+const o = (d: DatosDiff, k: string): string => s(d, k) || "\u2014";
+const sitio = (d: DatosDiff): string => `«${s(d, "nombre")}»${d["codigo"] ? ` (response ${s(d, "codigo")})` : d["donde"] ? ` (${s(d, "donde")})` : ""}`;
 const CAMBIOS: Record<ReglaDiff, {
     detail: (d: DatosDiff) => string;
     why?: string;
@@ -146,6 +194,39 @@ const CAMBIOS: Record<ReglaDiff, {
     "seguridad-esquema-nuevo": { detail: d => `Also requires: ${s(d, "esquemas")}.`, why: "The client does not send that scheme and will be rejected." },
     "seguridad-esquema-eliminado": { detail: d => `No longer requires: ${s(d, "esquemas")}.`, why: "Relaxing a requirement does not break anyone who already met it." },
     "seguridad-eliminada": { detail: d => `No longer requires authentication.`, why: "A client that already sent it keeps working." },
+    "seguridad-alternativa-eliminada": { detail: d => `No longer lets clients authenticate with: ${s(d, "esquemas")}.`, why: "A client that used that scheme will be rejected." },
+    "seguridad-alternativa-nueva": { detail: d => `Also lets clients authenticate with: ${s(d, "esquemas")}.`, why: "It is an alternative: a client using another one is not affected." },
+    "seguridad-ambito-nuevo": { detail: d => `Asks for new scopes: ${s(d, "esquemas")}.`, why: "The client token does not have them and will be rejected." },
+    "param-ruta-renombrado": { detail: d => `The path parameter «${o(d, "de")}» is renamed to «${o(d, "a")}».`, why: "The URL the client builds is the same." },
+    "param-escritura-cambiada": { detail: d => `«${s(d, "nombre")}» (${s(d, "donde")}) is written in a different way: it changes from ${o(d, "de")} to ${o(d, "a")}.`, why: "The server will misread the list or object the old client sends." },
+    "cuerpo-cambia-de-tipo": { detail: d => `The body changes from ${o(d, "de")} to ${o(d, "a")}.`, why: "What the client sends may stop being valid." },
+    "cuerpo-cerrado": { detail: d => `«${s(d, "nombre")}» no longer accepts undeclared fields.`, why: "If the client sends an extra one, the call will start failing." },
+    "campo-rechazado": { detail: d => `The field «${s(d, "nombre")}» disappears from the body, and extra fields are not accepted.`, why: "A client that keeps sending it will get an error." },
+    "nulo-no-admitido": { detail: d => `«${s(d, "nombre")}» does not accept null.`, why: "A client that sent null will get an error." },
+    "limite-mas-estricto": { detail: d => `«${s(d, "nombre")}» is stricter: ${s(d, "limite")} changes from ${o(d, "de")} to ${o(d, "a")}.`, why: "A value the client used to send may no longer be valid." },
+    "limite-relajado": { detail: d => `«${s(d, "nombre")}» is more permissive: ${s(d, "limite")} changes from ${o(d, "de")} to ${o(d, "a")}.`, why: "Accepting more than it accepted before breaks no one." },
+    "patron-cambiado": { detail: d => `«${s(d, "nombre")}» changes its regular expression: from ${o(d, "de")} to ${o(d, "a")}.`, why: "There is no telling whether it accepts more or less: check it with the values the client sends." },
+    "formato-cambiado": { detail: d => `${sitio(d)} changes from ${o(d, "de")} to ${o(d, "a")}.`, why: "The format is an annotation and maybe nobody validates it, but take a look." },
+    "tipo-compatible": { detail: d => `${sitio(d)} changes from ${o(d, "de")} to ${o(d, "a")}.`, why: "What was already sent or received is still valid." },
+    "variante-eliminada": { detail: d => `«${s(d, "nombre")}» no longer accepts this alternative: ${s(d, "valores")}.`, why: "A client that sent that shape will get an error." },
+    "variante-nueva": { detail: d => `«${s(d, "nombre")}» accepts one more alternative: ${s(d, "valores")}.`, why: "Accepting one more value does not affect anyone who does not send it." },
+    "resp-cambia-de-tipo": { detail: d => `The ${s(d, "codigo")} response changes from ${o(d, "de")} to ${o(d, "a")}.`, why: "The client reads it with the previous shape." },
+    "resp-campo-cambia-de-tipo": { detail: d => `In the ${s(d, "codigo")} response, the field «${s(d, "nombre")}» changes from ${o(d, "de")} to ${o(d, "a")}.`, why: "The client reads it with the previous type." },
+    "resp-campo-eliminado": { detail: d => d["eraObligatorio"] === 1
+            ? `The field «${s(d, "nombre")}» disappears from the ${s(d, "codigo")} response (it was always there).`
+            : `The field «${s(d, "nombre")}» disappears from the ${s(d, "codigo")} response.`, why: "A client that read it will find it missing." },
+    "resp-campo-pasa-a-opcional": { detail: d => `In the ${s(d, "codigo")} response, the field «${s(d, "nombre")}» is no longer always present.`, why: "A client that took it for granted may fail when it is missing." },
+    "resp-campo-nuevo": { detail: d => `The ${s(d, "codigo")} response has a new field: «${s(d, "nombre")}» (${s(d, "tipo")}).`, },
+    "resp-puede-ser-nulo": { detail: d => `In the ${s(d, "codigo")} response, «${s(d, "nombre")}» can be null.`, why: "A client that did not expect it may fail to read it." },
+    "resp-enum-valor-nuevo": { detail: d => `In the ${s(d, "codigo")} response, «${s(d, "nombre")}» can have new values: ${s(d, "valores")}.`, why: "A client that only knows the previous values may not know what to do with another one." },
+    "resp-enum-abierto": { detail: d => `In the ${s(d, "codigo")} response, «${s(d, "nombre")}» is no longer limited to a list of values.`, why: "A client that only knows the previous values may not know what to do with another one." },
+    "resp-limite-relajado": { detail: d => `In the ${s(d, "codigo")} response, «${s(d, "nombre")}» can go past the previous limit: ${s(d, "limite")} changes from ${o(d, "de")} to ${o(d, "a")}.`, why: "If the client relied on that limit, take a look." },
+    "resp-variante-nueva": { detail: d => `In the ${s(d, "codigo")} response, «${s(d, "nombre")}» can come in a new shape: ${s(d, "valores")}.`, why: "A client that only knows the previous shapes may not be able to read it." },
+    "resp-content-type-eliminado": { detail: d => `The ${s(d, "codigo")} response is no longer available as: ${s(d, "tipos")}.`, why: "A client that asks for that format will not get it." },
+    "resp-cabecera-eliminada": { detail: d => `The ${s(d, "codigo")} response no longer documents the header «${s(d, "nombre")}».`, why: "A client that read it may find it missing." },
+    "esquema-sin-comparar": { detail: d => `${sitio(d)}: «${s(d, "palabra")}» changes, and this tool cannot compare it.`, why: "It may or may not break clients: review it by hand." },
+    "ref-sin-seguir": { detail: d => `«${s(d, "ref")}» is a reference to another file and is not followed.`, why: "What is inside has not been compared. Bundle the specification into a single file to include it." },
+    "partes-sin-comparar": { detail: d => `The specification has ${s(d, "partes")}, and that part is not compared.`, why: "If it changed, review it by hand." },
 };
 export const cambioApiEn = (c: Cambio) => ({ detail: CAMBIOS[c.regla].detail(c.datos), why: CAMBIOS[c.regla].why });
 export const TEXTOS_INFORME_EN: TextosInforme = {
@@ -155,4 +236,5 @@ export const TEXTOS_INFORME_EN: TextosInforme = {
         : `**${inf.rompe} BREAKING change(s).** A client that already exists will stop working.`,
     bloque: (g) => (g === "rompe" ? "Breaking" : g === "aviso" ? "Warnings" : "Informational"),
     cambio: (c) => { const x = cambioApiEn(c); return { detalle: x.detail, porque: x.why }; },
+    otras: (n) => (n === 1 ? "and in another operation" : `and in ${n} other operations`),
 };

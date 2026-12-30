@@ -58,7 +58,7 @@ export interface ModelProfile {
 }
 export const TYPICAL_TOKENS = { input: 1500, output: 500 } as const;
 const model = (id: string, label: string, latencyMs: number, inPer1M: number, outPer1M: number): ModelProfile => ({ id, label, latencyMs, inPer1M, outPer1M, costPerReq: (TYPICAL_TOKENS.input * inPer1M + TYPICAL_TOKENS.output * outPer1M) / 1000000 });
-export const MODEL_PRICES_FROM = "2026-11-11.json";
+export const MODEL_PRICES_FROM = "2026-12-29.json";
 export const MODEL_PROFILES: ModelProfile[] = [
     model("gemini-3-5-flash-lite", "Gemini 3.5 Flash-Lite (r\u00E1pido/barato)", 300, 0.3, 2.5),
     model("gpt-6-luna", "GPT-6 Luna (r\u00E1pido/barato)", 400, 0.1, 0.5),

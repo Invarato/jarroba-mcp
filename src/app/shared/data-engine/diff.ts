@@ -146,15 +146,16 @@ export async function diffPorClave(a: FileSource, b: FileSource, opts: DiffOpts,
     let soloColumnasA: string[] = [], soloColumnasB: string[] = [];
     const fijarColumnas = (nA: number, nB: number) => {
         if (porNombre) {
+            const usadas = new Set<number>([opts.bKeyCol]);
             cabA.forEach((n, i) => { if (i === opts.aKeyCol)
-                return; const j = cabB.indexOf(n); if (j >= 0 && j !== opts.bKeyCol) {
+                return; const j = cabB.findIndex((x, k) => x === n && !usadas.has(k)); usadas.add(j); if (j >= 0) {
                 colsA.push(i);
                 colsB.push(j);
                 nombres.push(n);
             }
             else
                 soloColumnasA.push(n); });
-            soloColumnasB = cabB.filter((n, j) => j !== opts.bKeyCol && !cabA.includes(n));
+            soloColumnasB = cabB.filter((_, j) => !usadas.has(j));
         }
         else {
             const n = Math.max(nA, nB);
@@ -221,7 +222,7 @@ export async function diffPorClave(a: FileSource, b: FileSource, opts: DiffOpts,
         }
     }, f => opts.onProgress?.(f * 0.45));
     if (!porNombre) {
-        fijarColumnas(anchoB, anchoB);
+        fijarColumnas((await primeraFila(a, opts.aDelim)).length, anchoB);
         const TANDA = 50000;
         for (let s = 0; s < n; s += TANDA) {
             const pos = [];

@@ -1,4 +1,4 @@
-import * as jsYaml from "js-yaml";
+import { leerYamlK8s } from "./k8s-yaml";
 import { DeclaracionAws, DeclaracionRecursoAws } from "./accesos-aws";
 import { BindingK8s, RolK8s } from "./accesos-k8s";
 export interface ResultadoImportacion<T> {
@@ -176,8 +176,9 @@ export function importarK8sRbacYaml(yaml: string): ResultadoImportacion<{
     const noEntendido: string[] = [];
     const docs: DocK8sCrudo[] = [];
     try {
-        jsYaml.loadAll(yaml, d => { if (d && typeof d === "object")
-            docs.push(d as DocK8sCrudo); });
+        for (const d of leerYamlK8s(yaml))
+            if (d && typeof d === "object")
+                docs.push(d as DocK8sCrudo);
     }
     catch (e) {
         return { datos: { roles: [], bindings: [] }, noEntendido: [`YAML inválido: ${e instanceof Error ? e.message : String(e)}`] };

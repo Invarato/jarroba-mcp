@@ -1,4 +1,4 @@
-import { ApiAuth, ApiCampo, ApiColeccion, ApiCuerpo, ApiPeticion, ResultadoImport, TipoCuerpo, campo, cuerpoVacio, authVacia, peticionVacia, partirUrl, unirUrl, msg, MsgConv, } from "./api-ir";
+import { ApiAuth, ApiCampo, ApiColeccion, ApiCuerpo, ApiPeticion, ResultadoImport, TipoCuerpo, campo, cuerpoVacio, authVacia, peticionVacia, partirUrl, unirUrl, msg, MsgConv, TEXTOS_ES, TextosApi, cuerpoGraphql, } from "./api-ir";
 export function esPostman(x: unknown): boolean {
     if (!esObjeto(x))
         return false;
@@ -7,7 +7,7 @@ export function esPostman(x: unknown): boolean {
         return true;
     return esObjeto(info) && "name" in info && Array.isArray(x["item"]);
 }
-export function leerPostman(texto: string): ResultadoImport {
+export function leerPostman(texto: string, textos: TextosApi = TEXTOS_ES): ResultadoImport {
     let raiz: unknown;
     try {
         raiz = JSON.parse(texto);
@@ -23,7 +23,10 @@ export function leerPostman(texto: string): ResultadoImport {
     const avisos: MsgConv[] = [];
     const peticiones: ApiPeticion[] = [];
     const info = esObjeto(raiz["info"]) ? raiz["info"] : {};
-    recorrer(raiz["item"], [], peticiones, avisos);
+    const ajenas = new Map<string, number>();
+    recorrer(raiz["item"], [], raiz["auth"], { out: peticiones, avisos, ajenas, textos });
+    for (const [esquema, n] of ajenas)
+        avisos.push(msg("auth-no-traducida", { esquema, n }));
     const variables = leerVariables(raiz["variable"], avisos);
     const nScripts = contarScripts(raiz);
     if (nScripts)
@@ -32,28 +35,40 @@ export function leerPostman(texto: string): ResultadoImport {
         ok: true,
         avisos,
         coleccion: {
-            nombre: typeof info["name"] === "string" ? info["name"] : "Colecci\u00F3n de Postman",
+            nombre: typeof info["name"] === "string" ? info["name"] : textos.coleccionDe("Postman"),
             variables,
             peticiones,
         },
     };
 }
-function recorrer(items: unknown[], ruta: string[], out: ApiPeticion[], avisos: MsgConv[]): void {
+interface Salida {
+    out: ApiPeticion[];
+    avisos: MsgConv[];
+    ajenas: Map<string, number>;
+    textos: TextosApi;
+}
+function recorrer(items: unknown[], ruta: string[], heredada: unknown, sal: Salida): void {
     for (const it of items) {
         if (!esObjeto(it))
             continue;
-        const nombre = typeof it["name"] === "string" ? it["name"] : "(sin nombre)";
+        const nombre = typeof it["name"] === "string" ? it["name"] : sal.textos.sinNombre;
         if (Array.isArray(it["item"])) {
-            recorrer(it["item"], [...ruta, nombre], out, avisos);
+            recorrer(it["item"], [...ruta, nombre], it["auth"] ?? heredada, sal);
             continue;
         }
         if (esObjeto(it["request"]) || typeof it["request"] === "string") {
-            out.push(unaPeticion(it, ruta, avisos));
+            const p = unaPeticion(it, ruta, sal.avisos, sal.textos);
+            const auth = (esObjeto(it["request"]) ? it["request"]["auth"] : undefined) ?? heredada;
+            p.auth = leerAuth(auth);
+            const tipo = esObjeto(auth) && typeof auth["type"] === "string" ? auth["type"] : "";
+            if (tipo && tipo !== "noauth" && p.auth.tipo === "ninguna")
+                sal.ajenas.set(tipo, (sal.ajenas.get(tipo) ?? 0) + 1);
+            sal.out.push(p);
         }
     }
 }
-function unaPeticion(it: Record<string, unknown>, ruta: string[], avisos: MsgConv[]): ApiPeticion {
-    const nombre = typeof it["name"] === "string" ? it["name"] : "(sin nombre)";
+function unaPeticion(it: Record<string, unknown>, ruta: string[], avisos: MsgConv[], textos: TextosApi): ApiPeticion {
+    const nombre = typeof it["name"] === "string" ? it["name"] : textos.sinNombre;
     const req = it["request"];
     if (typeof req === "string") {
         const { base, query } = partirUrl(req);
@@ -68,7 +83,6 @@ function unaPeticion(it: Record<string, unknown>, ruta: string[], avisos: MsgCon
     p.query = query;
     p.headers = leerCampos(req["header"]);
     p.cuerpo = leerCuerpo(req["body"], avisos, nombre);
-    p.auth = leerAuth(req["auth"]);
     const d = req["description"];
     if (typeof d === "string" && d)
         p.docs = d;
@@ -128,7 +142,8 @@ function leerCuerpo(b: unknown, avisos: MsgConv[], peticion: string): ApiCuerpo 
             const texto = valorTexto(b["raw"]);
             if (!texto)
                 return cuerpoVacio();
-            return { tipo: lenguajeRaw(b["options"]), texto };
+            const tipo = lenguajeRaw(b["options"]);
+            return tipo === "graphql" ? cuerpoGraphql(texto) : { tipo, texto };
         }
         case "urlencoded":
             return { tipo: "urlencoded", campos: leerCampos(b["urlencoded"]) };
@@ -143,9 +158,14 @@ function leerCuerpo(b: unknown, avisos: MsgConv[], peticion: string): ApiCuerpo 
         }
         case "graphql": {
             const g = esObjeto(b["graphql"]) ? b["graphql"] : {};
-            const consulta = valorTexto(g["query"]);
-            const vars = valorTexto(g["variables"]);
-            return { tipo: "graphql", texto: vars ? `${consulta}\n\n# variables\n${vars}` : consulta };
+            const vars = esObjeto(g["variables"]) ? JSON.stringify(g["variables"], null, 2) : valorTexto(g["variables"]);
+            const operacion = valorTexto(g["operationName"]);
+            return {
+                tipo: "graphql",
+                texto: valorTexto(g["query"]),
+                ...(vars.trim() ? { variables: vars } : {}),
+                ...(operacion ? { operacion } : {}),
+            };
         }
         case "file": {
             const src = esObjeto(b["file"]) ? valorTexto(b["file"]["src"]) : "";
@@ -298,7 +318,7 @@ function unaPeticionPostman(p: ApiPeticion): Record<string, unknown> {
         req["body"] = { mode: "formdata", formdata: camposPostman(c.campos ?? []) };
     }
     else if (c.tipo === "graphql") {
-        req["body"] = { mode: "graphql", graphql: { query: c.texto ?? "", variables: "" } };
+        req["body"] = { mode: "graphql", graphql: { query: c.texto ?? "", variables: c.variables ?? "", ...(c.operacion ? { operationName: c.operacion } : {}) } };
     }
     else if (c.tipo === "binario") {
         req["body"] = { mode: "file", file: { src: c.texto ?? "" } };

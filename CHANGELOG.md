@@ -3,6 +3,131 @@
 All four packages (`@jarroba/mcp`, `@jarroba/mcp-logs`, `@jarroba/mcp-tests`, `@jarroba/mcp-calc`) share one
 version number. Each release is built and published from this repository's CI, with npm provenance.
 
+## 0.4.0 — 2026-12-30
+
+Security release: update if you use `test_debt` on folders you did not write, `diagram_svg` with diagrams from others,
+or `paste_check` to clean HAR files.
+
+Several tools now give different results, because the old ones were wrong. Read the entries in bold if you use them in CI.
+
+- **Security — `test_debt` could run commands from the repository it analyses.** Pointing it at an untrusted folder (from a
+  zip or a shared drive, for example) could execute code through that repository's own git configuration, which the tool now
+  ignores. Affects `@jarroba/mcp` and `@jarroba/mcp-tests` 0.3.2 and earlier. It now dates the committed version of each
+  line; lines not committed yet have no date.
+- **Security — `diagram_svg` could write active content from a JTD into the SVG.** Opening an SVG made from an untrusted JTD
+  in a browser could run a script. Affects `@jarroba/mcp` 0.3.2 and earlier. Colours and numbers are now checked: a value
+  that is not one falls back to the default, and `diagram_validate` says which. Render again the SVGs you made from
+  diagrams you do not trust.
+- **Security — the output of `paste_check` could still contain secrets.** In a HAR, the clean copy kept them in URLs (relative
+  ones, app schemes and URLs encoded inside another one included), redirects, WebSocket messages and base64 bodies without a
+  type, and the list of findings gave the full URL of the request; in a text, whatever came after the first 200,000 characters
+  was copied unchecked. Affects `@jarroba/mcp` 0.3.2 and earlier. If you shared a HAR cleaned with those versions, revoke the
+  tokens it carried.
+- **Kubernetes manifests are now read the way `kubectl` reads them.** Merge keys (`<<: *anchor`) are applied, `yes`/`on` are
+  booleans and `0644` is octal. Before, an inherited `privileged: true`, or `privileged: yes`, was reported as not privileged.
+- GitHub Actions audit: new finding `unsupported-merge-key` when a workflow uses `<<`, which GitHub does not support.
+- GitHub Actions audit also finds untrusted text inside longer expressions (`format()`, `||`, `toJSON(github.event)`), pull
+  request code brought in with `gh pr checkout` or under `issue_comment`, `write-all` in a single job, reusable workflows and
+  `docker://` steps that are not pinned, and composite actions (`action.yml`).
+- MCP catalogue audit also reads tool titles, output schemas, `_meta` and the server `instructions`, not only descriptions.
+- HTTP headers audit reads the CSP as browsers do (first duplicate wins, `script-src-elem`, `'strict-dynamic'`). New finding
+  `csp-no-script-restriction`. Invalid `X-Content-Type-Options` and `X-Frame-Options` values no longer count as protection.
+- Email audit: `redirect=`, an `all` that is not last, exactly 10 SPF lookups, ARC comments and several DKIM signatures no
+  longer give wrong findings. A misspelled DMARC policy (`p=rejct`) is now reported.
+- `saml_audit`: a signed Response now covers its Assertion (it was reported as a wrapping attack), every Assertion must be
+  covered, requests are no longer asked for expiry or audience, and Redirect signatures are read from the URL. New findings
+  `unsigned-request` and `encrypted-assertion`.
+- **`cron_next` was wrong in two ways.** It ignored `tz`, and with both a day of month and a day of week it required the two
+  (`0 0 1 * 1`), when Unix cron runs on either. It now uses the same engine as the web tool: time zones, clock changes,
+  `localTimes`, warnings, and the `unix`, `github`, `quartz`, `spring` and `aws` dialects. An unknown time zone is an error.
+- **`timestamp_convert` read milliseconds as seconds** and turned 30 February into 2 March. It now detects s, ms, µs and ns (or
+  takes `unit`), rejects dates that do not exist, reads the date inside a UUID v1/v6/v7, ULID or ObjectId, and lists other
+  plausible readings of a number.
+- The PostgreSQL tools (`db_*`) accept a plain-text `pg_dump` file, `COPY … FROM stdin` data included. A `COPY` they cannot
+  convert is an error; it used to hang the server.
+- `count_tokens`: the context window belongs to the model, so `model` (or `claudeModel`) sets it, and `contextWindowOf` says
+  whose it is. It used 200,000 tokens for every Claude model; without a model it is now the current 1,000,000. For a model that
+  is not in the catalogue, `contextWindow` and `contextPercent` are `null`.
+- `semiconductor_carriers` counts partial ionisation and returns `ionizedFraction`: silicon with 10¹⁷ donors at 50 K has 1.7 % of
+  them ionised, not 100 %.
+- `calc_solve`: `(x-1)^10 = 0` no longer hangs, an identity is reported as such (`alwaysTrue`), `tan(x) = 1` no longer returns
+  asymptotes, and roots that zero a denominator are left out and listed in `excluded`.
+- `arithmetic_check` reads `-3²` as −9 and `2(3+4)` as 14.
+- `semver_satisfies` matches node-semver on ranges, pre-releases included.
+- `format_convert` keeps large numbers, `1e400` and leading zeros, resolves YAML `<<`, and reads CSV with `;` and line breaks
+  inside quotes.
+- `csv_diff`: without a header, an extra column in A was not compared; with two columns of the same name, both were compared
+  with the first one in B.
+- `regex_redos_check` no longer suggests a rewrite when the quantifier is lazy or the pattern has backreferences: it matched
+  something else. `regex_test` accepts the `v` flag.
+- `make_simulate` follows GNU make on built-in rules, `VPATH`, suffix rules and grouped targets. `dockerfile_cache` reads
+  heredocs, wildcards and `FROM scratch` without false warnings.
+- `archsim_from_pipeline` reads matrices, GitLab `<<: *anchor` inheritance, Azure conditions and environments correctly, so
+  drawing, cost and time change. It lists what could not be imported in `lost`, with `jobsInFile`, `jobsDrawn` and
+  `matrixCombinations`.
+- `archsim_simulate`: a cache that is down is bypassed and the database takes the whole load; set `onDown: "fail"` on the cache
+  for the old behaviour.
+- The log tools read .NET console and Android logcat output and remove terminal colours. `log_stacktrace` follows causes in
+  Python `ExceptionGroup` and Node `[cause]`, and reads Rust panics with a thread id. An access log (clf/combined) is no longer
+  read as a single event.
+- `receivables_aging`: a partly paid invoice keeps its remainder outstanding, and VAT or withholding columns given as amounts are
+  read as such. `cash_forecast` no longer repeats tax refunds or annual taxes every quarter.
+- `late_payment_interest` and `receivables_aging` include the Spanish late-payment rate for the first half of 2027, 10.90 % (BOE-A-2026-27591).
+- `forecast` reads dd/mm/yyyy dates.
+- `rabbit_route` accepts version `4.4`, which routes like 4.3.
+- `chem_solubility`: silver salts now take into account the complexes of Ag⁺ with NH₃, CN⁻ and the salt's own halide, each with
+  its source. AgCl in 0.1 M NH₃ now gives 4.9·10⁻³ M (it used to give the value for pure water). In 0.01 M NaCl it dissolves
+  about 39 times more than before. It also says when another salt of the same cation would precipitate.
+- **`kg_validate`: `conforms` can now be `null`.** It used to answer `true` when it had skipped constraints it did not
+  support, when a check failed, or when the data had no shapes at all. Now those are listed in `unchecked`, `checked` counts
+  the constraints evaluated, and `conforms` is `true` only if everything was checked.
+- **`kg_validate` now covers SHACL Core** (it knew 11 constraints with `sh:targetClass`): every target, compound paths,
+  `sh:or`/`and`/`not`/`xone`, `sh:node`, `sh:closed`, `sh:hasValue`, qualified shapes, comparisons between properties and
+  language constraints. It matches 96 of the 98 W3C core tests (one uses an unknown `sh:` term, which it reports; the other writes a
+  boolean as `1`, which the RDF parser turns into `true`).
+- **`ml_triage` no longer rewards memorising.** If several rows belong to the same entity it validates by groups, and if the
+  rows are ordered in time it trains on the past and tests on what follows; `validation` and a warning say so. It also
+  warns when a numeric target looks like classes (0/1/2), and reads European numbers (`1.234,5`) by column.
+- `document_hygiene` also reports hidden text, embedded files (it does not open them), values cached from other workbooks,
+  macros, and any part it could not check, in .docx and .xlsx.
+- `api_breaking_changes` now compares request and response schemas at any depth (`allOf`, nested objects, limits, `null`)
+  and the security requirements, global ones included. **Specifications it used to call compatible may now be breaking**,
+  so a CI check built on it can start failing: those changes were already breaking clients. It also stops reporting some
+  changes that break nothing, such as renaming a path parameter or adding an alternative way to authenticate. Existing rule
+  ids and fields are unchanged; there are new rule ids, and `alsoIn` lists the other operations with the same change.
+- `api_collection_convert` and `api_code_generate` keep the request as `curl` would send it (glued flags, `--json`,
+  `--data-urlencode`, `$'…'`, the Windows copy from Chrome), and keep the authentication declared in an OpenAPI document or
+  a Postman collection or folder, or say that they could not translate it.
+- `automata_from_regex` warns when a `+` could mean union, as many textbooks write it (`(a+b)*abb`): it still reads it as
+  "one or more", and `note` gives the same expression with `|`. `λ` is now read as the empty word, like `ε`, there and in
+  `cyk_parse`.
+- `hamming_check` reported "no error" when the syndrome pointed outside the word, which happens with some double errors
+  (1 in 3 with 6 data bits). It now says `hasError` and `uncorrectable`.
+- `cidr_info` and `cidr_vlsm` take an optional `cloud` (`aws`, `azure`, `gcp`) and count the addresses each one reserves.
+  `cidr_info` also warns about octets with leading zeros, which other programs read as octal.
+- `api_code_generate` and `api_collection_convert` send a GraphQL request as the JSON servers expect (`{"query": …}`), with
+  its variables and operation name; the variables used to be glued to the query as a comment. Default names and the comments
+  inside the generated code are now in English instead of Spanish.
+- OpenAPI documents in YAML that inherit with `<<: *anchor` are now read with what they inherit. `api_breaking_changes` used
+  to ignore it, and could report no changes when an inherited parameter or security requirement had changed.
+- `document_hygiene` reported an .xlsx written by other programs (openpyxl, for example) as clean when it had a very hidden
+  sheet with data. It now finds it, and also `hidden="true"`, comments under `xl/comments/` and prefixed XML tags.
+- `pension_base`: the monthly pension is capped at the maximum pension of the retirement year (from 2026), with
+  `uncappedMonthlyPension`, `capped`, `maximumPension` and a warning when that year's maximum is not published yet.
+- `count_tokens`: `claudeModel` picks the factor measured for each Claude model (21 measured; Mythos counts ~19 % fewer
+  tokens, Claude 4 and 3.5 Haiku ~40 % fewer than the current ones). API ids with a date or `-latest` are recognised.
+- The database tools now run on PostgreSQL 19 (PGlite 0.6.3, was PostgreSQL 18), the same engine as the web. Queries that
+  need it, such as `lag(x) IGNORE NULLS`, now run.
+- Secret detection (`paste_check`, `log_lint` and the other tools that share it) recognises credentials it used to miss:
+  current GitHub App tokens, new Gemini keys, Cloudflare, Supabase, Vercel and Vault, among others.
+- `agent_config_audit` also reads Gemini hooks, Cursor's `hooks.json` and `devcontainer.json`, and flags instructions that
+  run a script from a hidden folder. `actions_audit`: new rule `dangerous-checkout`.
+- Kubernetes 1.38 in `k8s_manifest_check` (now the default), with its Pod Security changes. 1.33, out of support, is gone.
+- Log tools: nginx and Apache error logs, and Go, Redis, klog, zap, Caddy, MongoDB, CLEF and docker compose logs, no longer
+  end up dated in 1970 or as a single event.
+- `ml_triage` no longer loses rows, or the whole file, over a stray quote in the middle of a CSV field.
+- `mermaid_validate` runs on Mermaid 13. Practices, cloud prices, inflation and model catalogues refreshed.
+
 ## 0.3.2 — 2026-11-24
 
 - Six new tools on engines that already power the web:

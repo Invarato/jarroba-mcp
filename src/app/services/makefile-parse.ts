@@ -1,4 +1,4 @@
-import { DefVar, DiagMk, TablaVars, CtxExpand, expandir, palabras, casarPatron, } from "./makefile-expand";
+import { DefVar, DiagMk, TablaVars, CtxExpand, expandir, palabras, casarPatron, globARegex, } from "./makefile-expand";
 export interface LineaReceta {
     texto: string;
     linea: number;
@@ -14,6 +14,8 @@ export interface ReglaMk {
     linea: number;
     patron: boolean;
     dobleDosPuntos: boolean;
+    agrupada?: boolean;
+    deFabrica?: boolean;
     patronObjetivo?: string;
 }
 export interface MakefileLeido {
@@ -23,6 +25,10 @@ export interface MakefileLeido {
     especiales: Map<string, string[]>;
     objetivoPorDefecto: string | null;
     varsObjetivo: Map<string, DefVar[]>;
+    busqueda: {
+        patron: string;
+        carpetas: string[];
+    }[];
     diags: DiagMk[];
     noFiable: boolean;
 }
@@ -50,12 +56,17 @@ const ESPECIALES = new Set([
     ".POSIX",
 ]);
 const MAX_INCLUDES = 20;
+const SUFIJOS = [".o", ".a", ".c", ".cc", ".C", ".cpp", ".s", ".S", ".h", ".y", ".l", ".f", ".p", ".sh", ".tex", ".dvi", ".txt"];
 interface EstadoLectura {
     vars: TablaVars;
     reglas: ReglaMk[];
     phony: Set<string>;
     especiales: Map<string, string[]>;
     varsObjetivo: Map<string, DefVar[]>;
+    busqueda: {
+        patron: string;
+        carpetas: string[];
+    }[];
     diags: DiagMk[];
     noFiable: {
         valor: boolean;
@@ -94,7 +105,7 @@ function quitarComentario(s: string): string {
     }
     return s;
 }
-type Operador = "=" | ":=" | "::=" | "?=" | "+=" | "!=";
+type Operador = "=" | ":=" | "::=" | ":::=" | "?=" | "+=" | "!=";
 function buscarAsignacion(s: string): {
     pos: number;
     op: Operador;
@@ -123,6 +134,8 @@ function buscarAsignacion(s: string): {
                 return { pos: i, op: ":=" };
             if (s[i + 1] === ":" && s[i + 2] === "=")
                 return { pos: i, op: "::=" };
+            if (s.startsWith(":::=", i))
+                return { pos: i, op: ":::=" };
             return null;
         }
         if (c === "=")
@@ -251,9 +264,19 @@ function registrarRegla(e: EstadoLectura, regla: ReglaMk): void {
     if (normales.length === 0)
         return;
     regla.objetivos = normales;
+    const suf = normales.length === 1 && !regla.requisitos.length ? /^(\.[^./]+)(\.[^./]+)$/.exec(normales[0]) : null;
+    if (suf) {
+        const conocidos = new Set([...SUFIJOS, ...(e.especiales.get(".SUFFIXES") ?? [])]);
+        if (conocidos.has(suf[1]) && conocidos.has(suf[2])) {
+            regla.objetivos = ["%" + suf[2]];
+            regla.requisitos = ["%" + suf[1]];
+            regla.patron = true;
+        }
+    }
     e.reglas.push(regla);
-    if (e.objetivoPorDefecto === null && !regla.patron)
-        e.objetivoPorDefecto = normales[0];
+    if (e.objetivoPorDefecto === null && !regla.patron) {
+        e.objetivoPorDefecto = normales.find(t => !t.startsWith(".") || t.includes("/")) ?? null;
+    }
     e.reglaAbierta = regla;
 }
 function leerTexto(e: EstadoLectura, texto: string): void {
@@ -359,6 +382,9 @@ function leerTexto(e: EstadoLectura, texto: string): void {
                     e.diags.push({ gravedad: "error", regla: "include-circular", linea: numLinea, datos: {} });
                     break;
                 }
+                const ml = e.vars.get("MAKEFILE_LIST");
+                if (ml?.origen === "por-defecto")
+                    ml.valor += " " + ruta;
                 e.profundidadInclude++;
                 leerTexto(e, contenido);
                 e.profundidadInclude--;
@@ -366,6 +392,23 @@ function leerTexto(e: EstadoLectura, texto: string): void {
             continue;
         }
         if (/^(export|unexport|vpath|undefine)\b/.test(limpia)) {
+            const vp = /^vpath\s+(\S+)\s*(.*)$/.exec(limpia);
+            if (vp) {
+                const ctxV = ctxDe(e, numLinea);
+                const patron = expandir(vp[1], ctxV).trim();
+                const carpetas = expandir(vp[2], ctxV).split(/[\s:]+/).filter(Boolean);
+                if (carpetas.length)
+                    e.busqueda.push({ patron, carpetas });
+                else
+                    e.busqueda = e.busqueda.filter(b => b.patron !== patron);
+                e.reglaAbierta = null;
+                continue;
+            }
+            if (/^vpath\s*$/.test(limpia)) {
+                e.busqueda = [];
+                e.reglaAbierta = null;
+                continue;
+            }
             const und = /^undefine\s+(\S+)/.exec(limpia);
             if (und) {
                 e.vars.delete(und[1]);
@@ -399,6 +442,10 @@ function leerTexto(e: EstadoLectura, texto: string): void {
             leerRegla(e, cuerpoLinea, dosPuntos, numLinea);
             continue;
         }
+        if (/^\$[({]/.test(limpia) && expandir(limpia, ctxDe(e, numLinea)).trim() === "") {
+            e.reglaAbierta = null;
+            continue;
+        }
         if (/^[ ]+\S/.test(cruda) && e.reglaAbierta) {
             e.diags.push({
                 gravedad: "error",
@@ -427,6 +474,8 @@ function posicionDosPuntosRegla(s: string): number {
                 return -1;
             if (s[i + 1] === ":" && s[i + 2] === "=")
                 return -1;
+            if (s.startsWith(":::=", i))
+                return -1;
             if (i === 1 && /[A-Za-z]/.test(s[0]) && (s[2] === "\\" || s[2] === "/"))
                 continue;
             return i;
@@ -437,7 +486,8 @@ function posicionDosPuntosRegla(s: string): number {
 function leerRegla(e: EstadoLectura, linea: string, dosPuntos: number, numLinea: number): void {
     const ctx = ctxDe(e, numLinea);
     const dobleDosPuntos = linea[dosPuntos + 1] === ":";
-    const izq = linea.slice(0, dosPuntos);
+    const agrupada = linea[dosPuntos - 1] === "&";
+    const izq = linea.slice(0, agrupada ? dosPuntos - 1 : dosPuntos);
     let der = linea.slice(dosPuntos + (dobleDosPuntos ? 2 : 1));
     let recetaEnLinea: string | null = null;
     const puntoYComa = der.indexOf(";");
@@ -454,7 +504,16 @@ function leerRegla(e: EstadoLectura, linea: string, dosPuntos: number, numLinea:
     if (varObj && posicionDosPuntosRegla(der) < 0) {
         for (const t of objetivos) {
             const lista = e.varsObjetivo.get(t) ?? [];
-            lista.push({ nombre: varObj[1], sabor: varObj[2] === "=" ? "recursiva" : "simple", valor: varObj[3].trim(), linea: numLinea, origen: "fichero" });
+            const op = varObj[2], crudo = varObj[3].trim();
+            const inmediata = op.startsWith(":");
+            lista.push({
+                nombre: varObj[1],
+                sabor: inmediata ? "simple" : "recursiva",
+                valor: inmediata ? expandir(crudo, ctx) : crudo,
+                linea: numLinea,
+                origen: "fichero",
+                ...(op === "+=" ? { suma: true } : {}),
+            });
             e.varsObjetivo.set(t, lista);
         }
         e.reglaAbierta = null;
@@ -468,7 +527,13 @@ function leerRegla(e: EstadoLectura, linea: string, dosPuntos: number, numLinea:
     }
     const derExp = expandir(der, ctx);
     const barra = derExp.indexOf("|");
-    const requisitos = palabras(barra >= 0 ? derExp.slice(0, barra) : derExp);
+    const requisitos = palabras(barra >= 0 ? derExp.slice(0, barra) : derExp).flatMap(r => {
+        if (!/[*?[]/.test(r))
+            return [r];
+        const re = globARegex(r);
+        const hay = (e.opts.ficheros ?? []).filter(f => re.test(f)).sort();
+        return hay.length ? hay : [r];
+    });
     const soloOrden = barra >= 0 ? palabras(derExp.slice(barra + 1)) : [];
     const esPatron = !patronObjetivo && objetivos.some(t => t.includes("%"));
     if (patronObjetivo) {
@@ -486,6 +551,7 @@ function leerRegla(e: EstadoLectura, linea: string, dosPuntos: number, numLinea:
         linea: numLinea,
         patron: esPatron,
         dobleDosPuntos,
+        ...(agrupada ? { agrupada } : {}),
         ...(patronObjetivo ? { patronObjetivo } : {}),
     };
     registrarRegla(e, regla);
@@ -498,7 +564,9 @@ export function leerMakefile(texto: string, opts: OpcionesLectura = {}): Makefil
     for (const [n, v] of [["CC", "cc"], ["CXX", "g++"], ["AR", "ar"], ["RM", "rm -f"], ["MAKE", "make"], ["SHELL", "/bin/sh"]]) {
         vars.set(n, { nombre: n, sabor: "simple", valor: v, linea: 0, origen: "por-defecto" });
     }
-    for (const n of ["CURDIR", "MAKEFILE_LIST", "MAKECMDGOALS", "MAKEFLAGS", "MAKE_VERSION", "MAKE_HOST"]) {
+    vars.set("CURDIR", { nombre: "CURDIR", sabor: "simple", valor: "$(CURDIR)", linea: 0, origen: "por-defecto" });
+    vars.set("MAKEFILE_LIST", { nombre: "MAKEFILE_LIST", sabor: "simple", valor: "Makefile", linea: 0, origen: "por-defecto" });
+    for (const n of ["MAKECMDGOALS", "MAKEFLAGS", "MAKE_VERSION", "MAKE_HOST"]) {
         vars.set(n, { nombre: n, sabor: "simple", valor: "", linea: 0, origen: "por-defecto" });
     }
     for (const [n, v] of Object.entries(opts.varsLinea ?? {})) {
@@ -510,6 +578,7 @@ export function leerMakefile(texto: string, opts: OpcionesLectura = {}): Makefil
         phony: new Set(),
         especiales: new Map(),
         varsObjetivo: new Map(),
+        busqueda: [],
         diags: [],
         noFiable: { valor: false },
         opts,
@@ -518,6 +587,8 @@ export function leerMakefile(texto: string, opts: OpcionesLectura = {}): Makefil
         profundidadInclude: 0,
     };
     leerTexto(e, texto);
+    const vpathVar = e.vars.get("VPATH");
+    const deVpath = vpathVar ? expandir("$(VPATH)", ctxDe(e, 0)).split(/[\s:]+/).filter(Boolean) : [];
     const dg = e.vars.get(".DEFAULT_GOAL");
     const forzado = dg ? expandir(dg.sabor === "recursiva" ? dg.valor : dg.valor, ctxDe(e, 0)).trim() : "";
     return {
@@ -527,6 +598,7 @@ export function leerMakefile(texto: string, opts: OpcionesLectura = {}): Makefil
         especiales: e.especiales,
         objetivoPorDefecto: forzado || e.objetivoPorDefecto,
         varsObjetivo: e.varsObjetivo,
+        busqueda: [...e.busqueda, ...(deVpath.length ? [{ patron: "%", carpetas: deVpath }] : [])],
         diags: e.diags,
         noFiable: e.noFiable.valor,
     };

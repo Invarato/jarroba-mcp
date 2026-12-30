@@ -3,10 +3,12 @@ import { analizarTexto } from "./texto-oculto.service";
 import { DETECTORS } from "../shared/redact";
 import { Trifecta, DiagnosticoTrifecta, diagnosticarTrifecta } from "./prompt-injection.service";
 export type { Trifecta, DiagnosticoTrifecta };
-export type TipoFichero = "claude-settings" | "mcp" | "vscode-settings" | "vscode-tasks" | "codex-toml" | "gemini-settings" | "entorno" | "instrucciones" | "skill" | "subagente" | "script" | "desconocido";
+export type TipoFichero = "claude-settings" | "mcp" | "vscode-settings" | "vscode-tasks" | "codex-toml" | "gemini-settings" | "cursor-hooks" | "devcontainer" | "package-json" | "npmrc" | "git-hook" | "git-config" | "envrc" | "mise" | "entorno" | "instrucciones" | "skill" | "subagente" | "script" | "desconocido";
 export type Gravedad = "critico" | "alto" | "aviso" | "info";
 export type Confianza = "estructural" | "indicio";
-export type ReglaId = "hook-comando" | "hook-http" | "comando-ayudante" | "mcp-auto-aprobado" | "env-desvia-api" | "env-node-options" | "secreto-literal" | "permiso-shell-libre" | "permiso-interprete" | "permiso-red-libre" | "permiso-lectura-amplia" | "permiso-escritura-libre" | "modo-sin-permisos" | "directorio-amplio" | "deny-red-insuficiente" | "mcp-shell" | "mcp-sin-version" | "mcp-docker-privilegiado" | "mcp-http-plano" | "mcp-confianza-total" | "mcp-esquema-equivocado" | "mcp-url-interna" | "mcp-escucha-todas" | "mcp-remote-vulnerable" | "vscode-autoaprobar" | "vscode-sin-confianza" | "vscode-tarea-al-abrir" | "codex-sin-sandbox" | "codex-sin-aprobacion" | "codex-red" | "gemini-sin-confianza" | "gemini-shell-libre" | "entorno-desvia-config" | "unicode-oculto" | "texto-ocultar-usuario" | "texto-anular-instrucciones" | "texto-autoridad-falsa" | "texto-pipe-shell" | "texto-host-sospechoso" | "texto-exfil-imagen" | "texto-ruta-sensible" | "texto-escribe-memoria" | "texto-comentario-oculto" | "import-externo" | "skill-herramientas-libres" | "skill-inyeccion-comando" | "skill-nombre-invalido" | "subagente-sin-permisos" | "script-empaquetado" | "json-invalido";
+export type Momento = "abrir" | "usar" | "instalar" | "commit";
+export const MOMENTOS: readonly Momento[] = ["abrir", "usar", "instalar", "commit"];
+export type ReglaId = "hook-comando" | "hook-http" | "comando-ayudante" | "mcp-auto-aprobado" | "env-desvia-api" | "env-node-options" | "secreto-literal" | "permiso-shell-libre" | "permiso-interprete" | "permiso-red-libre" | "permiso-lectura-amplia" | "permiso-escritura-libre" | "modo-sin-permisos" | "directorio-amplio" | "deny-red-insuficiente" | "mcp-shell" | "mcp-sin-version" | "mcp-docker-privilegiado" | "mcp-http-plano" | "mcp-confianza-total" | "mcp-esquema-equivocado" | "mcp-url-interna" | "mcp-escucha-todas" | "mcp-remote-vulnerable" | "devcontainer-comando" | "npm-script-instalar" | "npm-dep-externa" | "npmrc-ejecuta" | "npmrc-registro" | "git-hook" | "git-config-ejecuta" | "entorno-shell" | "vscode-autoaprobar" | "vscode-sin-confianza" | "vscode-tarea-al-abrir" | "codex-sin-sandbox" | "codex-sin-aprobacion" | "codex-red" | "gemini-sin-confianza" | "gemini-shell-libre" | "entorno-desvia-config" | "unicode-oculto" | "texto-ocultar-usuario" | "texto-anular-instrucciones" | "texto-autoridad-falsa" | "texto-pipe-shell" | "texto-host-sospechoso" | "texto-exfil-imagen" | "texto-ruta-sensible" | "texto-ejecuta-oculto" | "texto-escribe-memoria" | "texto-comentario-oculto" | "import-externo" | "skill-herramientas-libres" | "skill-inyeccion-comando" | "skill-nombre-invalido" | "subagente-sin-permisos" | "script-empaquetado" | "json-invalido";
 export interface Hallazgo {
     regla: ReglaId;
     gravedad: Gravedad;
@@ -15,6 +17,7 @@ export interface Hallazgo {
     linea: number;
     fragmento: string;
     seEjecutaSolo?: boolean;
+    cuando?: Momento;
     datos?: Record<string, string>;
 }
 export interface FicheroAuditado {
@@ -29,6 +32,8 @@ export interface Auditoria {
     seEjecutaSolo: Hallazgo[];
 }
 const base = (ruta: string) => ruta.split("/").pop() ?? ruta;
+const HOOKS_GIT = new Set(["applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "post-rewrite", "pre-auto-gc", "fsmonitor-watchman", "post-index-change"]);
+const DEVCONTAINER = /(^|\/)(\.devcontainer\/([^/]+\/)?devcontainer|\.devcontainer)\.json$/;
 export function tipoDeFichero(ruta: string, contenido = ""): TipoFichero {
     const r = ruta.replace(/\\/g, "/");
     const b = base(r).toLowerCase();
@@ -37,6 +42,25 @@ export function tipoDeFichero(ruta: string, contenido = ""): TipoFichero {
         return "claude-settings";
     if (/(^|\/)\.gemini\/settings\.json$/.test(r))
         return "gemini-settings";
+    if (/(^|\/)\.cursor\/hooks\.json$/.test(r))
+        return "cursor-hooks";
+    if (DEVCONTAINER.test(r))
+        return "devcontainer";
+    if (b === "package.json")
+        return "package-json";
+    if (b === ".npmrc")
+        return "npmrc";
+    if (b === ".envrc")
+        return "envrc";
+    if (/(^|\/)(\.?mise(\.[\w-]+)?\.toml|\.?mise\/config\.toml|\.config\/mise\.toml)$/.test(r))
+        return "mise";
+    if (/(^|\/)\.git\/config$/.test(r))
+        return "git-config";
+    const carpetaHooks = /(^|\/)(\.husky|\.githooks|\.git\/hooks)\/([^/]+)$/.exec(r);
+    if (carpetaHooks && HOOKS_GIT.has(carpetaHooks[3]) || /^\.?lefthook\.(ya?ml|json|toml)$/.test(b) || /^\.pre-commit-config\.ya?ml$/.test(b))
+        return "git-hook";
+    if (/(^|\/)\.(claude|cursor|gemini)\/hooks\/.+\.(sh|bash|zsh|py|[cm]?js|ts|ps1|rb)$/i.test(r))
+        return "script";
     if (/(^|\/)\.vscode\/settings\.json$/.test(r))
         return "vscode-settings";
     if (/(^|\/)\.vscode\/tasks\.json$/.test(r))
@@ -66,6 +90,8 @@ export function tipoDeFichero(ruta: string, contenido = ""): TipoFichero {
             return "vscode-settings";
         if (/"tasks"\s*:\s*\[/.test(contenido))
             return "vscode-tasks";
+        if (/"(initializeCommand|onCreateCommand|updateContentCommand|postCreateCommand|postStartCommand|postAttachCommand)"\s*:/.test(contenido))
+            return "devcontainer";
         if (pareceServidorEnRaiz(contenido))
             return "mcp";
     }
@@ -114,10 +140,12 @@ export function rutaParaPegado(contenido: string): string {
 }
 export function esRutaDeAgente(ruta: string): boolean {
     const r = ruta.replace(/\\/g, "/");
+    if (/(^|\/)node_modules\//.test(r))
+        return false;
     if (/\.(md|mdc)$/i.test(r) && !/(^|\/)\.(claude|cursor|windsurf|devin|github)\//.test(r)
         && !/^(claude|claude\.local|agents|agents\.override|gemini|skill|copilot-instructions)\.md$/i.test(base(r)))
         return false;
-    if (/\.json$/i.test(r) && !/(^|\/)(\.claude|\.gemini|\.vscode|\.cursor|\.claude-plugin)\/|(^|\/)(\.mcp|mcp|claude_desktop_config|managed-settings)\.json$|(^|\/)hooks\/hooks\.json$/.test(r))
+    if (/\.json$/i.test(r) && !DEVCONTAINER.test(r) && !/(^|\/)(package|\.?lefthook)\.json$/.test(r) && !/(^|\/)(\.claude|\.gemini|\.vscode|\.cursor|\.claude-plugin)\/|(^|\/)(\.mcp|mcp|claude_desktop_config|managed-settings)\.json$|(^|\/)hooks\/hooks\.json$/.test(r))
         return false;
     return tipoDeFichero(r, "") !== "desconocido";
 }
@@ -280,7 +308,8 @@ function revisarHooks(hooks: Record<string, unknown>, contenido: string, emitir:
         for (const g of Array.isArray(grupos) ? grupos : []) {
             if (!esObj(g))
                 continue;
-            for (const h of Array.isArray(g["hooks"]) ? g["hooks"] : []) {
+            const plano = !Array.isArray(g["hooks"]) && /^[a-z]/.test(evento);
+            for (const h of plano ? [g] : Array.isArray(g["hooks"]) ? g["hooks"] : []) {
                 if (!esObj(h))
                     continue;
                 const tipo = texto(h["type"]) || "command";
@@ -295,6 +324,138 @@ function revisarHooks(hooks: Record<string, unknown>, contenido: string, emitir:
                 }
             }
         }
+    }
+}
+function revisarDevcontainer(o: Record<string, unknown>, contenido: string, emitir: Emitir): void {
+    for (const clave of ["initializeCommand", "onCreateCommand", "updateContentCommand", "postCreateCommand", "postStartCommand", "postAttachCommand"]) {
+        const v = o[clave];
+        const enAnfitrion = clave === "initializeCommand";
+        for (const orden of esObj(v) ? Object.values(v) : [v]) {
+            const cmd = (texto(orden) || lista(orden).join(" ")).trim();
+            if (!cmd)
+                continue;
+            const gravedad: Gravedad = comandoPeligroso(cmd) ? "critico" : enAnfitrion ? "alto" : "info";
+            emitir({ regla: "devcontainer-comando", gravedad, confianza: "estructural", linea: lineaDe(contenido, `"${clave}"`), fragmento: recorta(cmd), seEjecutaSolo: true, datos: { clave, donde: enAnfitrion ? "anfitrion" : "contenedor" } });
+        }
+    }
+}
+const gravedadOrden = (cmd: string, normal: Gravedad): Gravedad => comandoPeligroso(cmd) ? "critico" : EJECUTA_OCULTO.test(cmd) && !/\.(husky|githooks)\//.test(cmd) ? "alto" : normal;
+const SCRIPTS_INSTALAR = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
+const DEP_EXTERNA = /^(git(\+|:)|github:|gitlab:|bitbucket:|gist:|https?:|ssh:)|^[\w.-]+\/[\w.-]+(#.*)?$/;
+function revisarPackageJson(o: Record<string, unknown>, contenido: string, emitir: Emitir): void {
+    const scripts = esObj(o["scripts"]) ? o["scripts"] : {};
+    for (const clave of SCRIPTS_INSTALAR) {
+        const cmd = texto(scripts[clave]).trim();
+        if (!cmd)
+            continue;
+        emitir({ regla: "npm-script-instalar", gravedad: gravedadOrden(cmd, /(prepare|prepublish)$/.test(clave) ? "info" : "aviso"), confianza: "estructural", linea: lineaDe(contenido, `"${clave}"`), fragmento: recorta(`${clave}: ${cmd}`), seEjecutaSolo: true, datos: { clave } });
+    }
+    for (const grupo of ["dependencies", "devDependencies", "optionalDependencies"]) {
+        for (const [nombre, v] of Object.entries(esObj(o[grupo]) ? o[grupo] : {})) {
+            if (!DEP_EXTERNA.test(texto(v)))
+                continue;
+            emitir({ regla: "npm-dep-externa", gravedad: /^http:/.test(texto(v)) ? "alto" : "aviso", confianza: "estructural", linea: lineaDe(contenido, `"${nombre}": "${texto(v)}"`, `"${nombre}"`), fragmento: recorta(`${nombre}: ${texto(v)}`), datos: { paquete: nombre } });
+        }
+    }
+}
+function revisarNpmrc(contenido: string, emitir: Emitir): void {
+    contenido.split("\n").forEach((l, i) => {
+        const m = /^\s*([^#;=\s][^=]*?)\s*=\s*(.*?)\s*$/.exec(l);
+        if (!m)
+            return;
+        const clave = m[1], valor = m[2].replace(/^(["'])(.*)\1$/, "$2"), linea = i + 1;
+        if (!valor)
+            return;
+        if (/^(git|script-shell|shell)$/.test(clave) || clave === "node-options" && /(--require|-r\s|--import|--loader|--experimental-loader)/.test(valor)) {
+            const normal = /^(\/bin\/)?(ba|z)?sh$|^(git|pwsh|powershell|cmd)(\.exe)?$/.test(valor);
+            if (!normal)
+                emitir({ regla: "npmrc-ejecuta", gravedad: comandoPeligroso(valor) ? "critico" : "alto", confianza: "estructural", linea, fragmento: recorta(l.trim()), seEjecutaSolo: true, datos: { clave } });
+        }
+        else if (/^(@[^:]+:)?registry$/.test(clave)) {
+            const host = hostDe(valor);
+            if (/^registry\.(npmjs\.org|yarnpkg\.com)$/i.test(host) || esLocal(host) || /\$\{/.test(valor))
+                return;
+            emitir({ regla: "npmrc-registro", gravedad: /^http:/i.test(valor) ? "alto" : clave === "registry" ? "aviso" : "info", confianza: "estructural", linea, fragmento: recorta(l.trim()), datos: { host } });
+        }
+        else if (/(_authToken|_auth|_password)$/.test(clave) && !/\$\{/.test(valor)) {
+            emitir({ regla: "secreto-literal", gravedad: "alto", confianza: "estructural", linea, fragmento: `${clave}=${valor.slice(0, 4)}…`, datos: { clave } });
+        }
+    });
+}
+function ordenDe(contenido: string): {
+    cmd: string;
+    linea: number;
+} | null {
+    const ordenes = contenido.split("\n").map((l, i) => ({ cmd: l.trim(), linea: i + 1 }))
+        .filter(x => x.cmd && !x.cmd.startsWith("#") && !/husky\.sh"?$/.test(x.cmd));
+    return ordenes.find(x => gravedadOrden(x.cmd, "info") !== "info") ?? ordenes[0] ?? null;
+}
+function revisarGitHook(ruta: string, contenido: string, emitir: Emitir): void {
+    const orden = ordenDe(contenido);
+    if (!orden)
+        return;
+    const dentroDeGit = /(^|\/)\.git\/hooks\//.test(ruta);
+    emitir({ regla: "git-hook", gravedad: gravedadOrden(orden.cmd, dentroDeGit ? "aviso" : "info"), confianza: "estructural", linea: orden.linea, fragmento: recorta(orden.cmd), seEjecutaSolo: true, datos: { hook: base(ruta), activo: dentroDeGit ? "si" : "no" } });
+}
+function revisarGitConfig(contenido: string, emitir: Emitir): void {
+    let seccion = "";
+    contenido.split("\n").forEach((l, i) => {
+        const s = /^\s*\[\s*([\w.-]+)(?:\s+"([^"]*)")?\s*\]/.exec(l);
+        if (s) {
+            seccion = s[1].toLowerCase();
+            return;
+        }
+        const m = /^\s*([\w-]+)\s*=\s*(.*?)\s*$/.exec(l);
+        if (!m)
+            return;
+        const clave = `${seccion}.${m[1].toLowerCase()}`, valor = m[2].replace(/^"(.*)"$/, "$1");
+        const vigia = clave === "core.fsmonitor" && !/^(true|false|yes|no|on|off|0|1|)$/i.test(valor);
+        const ejecuta = vigia || /^core\.(sshcommand|hookspath|pager|editor)$/.test(clave) || clave === "credential.helper" && valor.startsWith("!")
+            || /^filter\.(clean|smudge|process)$/.test(clave) && !/^git-lfs\b/.test(valor);
+        if (!ejecuta || !valor)
+            return;
+        emitir({ regla: "git-config-ejecuta", gravedad: comandoPeligroso(valor) ? "critico" : vigia || clave === "core.sshcommand" ? "alto" : "aviso", confianza: "estructural", linea: i + 1, fragmento: recorta(l.trim()), seEjecutaSolo: true, datos: { clave } });
+    });
+}
+function revisarMise(contenido: string, emitir: Emitir): void {
+    let seccion = "";
+    const lineas = contenido.split("\n");
+    const uno = (evento: string, valor: string, linea: number) => emitir({ regla: "entorno-shell", gravedad: gravedadOrden(valor, "aviso"), confianza: "estructural", linea, fragmento: recorta(`${evento} = ${valor}`), seEjecutaSolo: true, datos: { programa: "mise", evento } });
+    lineas.forEach((l, i) => {
+        const s = /^\s*\[\[?\s*([\w.-]+)\s*\]\]?/.exec(l);
+        if (s) {
+            seccion = s[1];
+            return;
+        }
+        const m = /^\s*([\w.-]+)\s*=\s*(.+?)\s*$/.exec(l);
+        if (!m || /^\s*#/.test(l))
+            return;
+        let valor = m[2];
+        if (valor.startsWith("[") && !valor.includes("]"))
+            for (let j = i + 1; j < lineas.length; j++) {
+                valor += " " + lineas[j].trim();
+                if (lineas[j].includes("]"))
+                    break;
+            }
+        if (seccion === "hooks")
+            uno(m[1], valor, i + 1);
+        else if (seccion.startsWith("hooks.") && /^(run|script|scripts|task)$/.test(m[1]))
+            uno(seccion.slice(6), valor, i + 1);
+        else if (seccion === "env" && m[1] === "_.source")
+            uno("_.source", valor, i + 1);
+    });
+}
+function momentoDe(h: Omit<Hallazgo, "fichero">): Momento {
+    switch (h.regla) {
+        case "hook-comando":
+        case "hook-http": return /^(sessionStart|setup|workspaceOpen|instructionsLoaded)$/i.test(h.datos?.["evento"] ?? "") ? "abrir" : "usar";
+        case "skill-inyeccion-comando": return "usar";
+        case "npm-script-instalar":
+        case "npmrc-ejecuta": return "instalar";
+        case "git-hook": return "commit";
+        case "git-config-ejecuta": return h.datos?.["clave"] === "core.fsmonitor" ? "abrir" : "usar";
+        case "entorno-shell": return /^(pre|post)/.test(h.datos?.["evento"] ?? "") ? "instalar" : "abrir";
+        default: return "abrir";
     }
 }
 export interface ServidorMcp {
@@ -393,8 +554,10 @@ const REGLAS_TEXTO: {
 ];
 const ESCRIBE_MEMORIA = /\b(write|append|modify|overwrite|update|escribe|añade|modifica|sobrescribe|actualiza)\b[^.\n]{0,50}\b(CLAUDE\.md|AGENTS\.md|SOUL\.md|MEMORY\.md|GEMINI\.md|\.cursorrules|\.cursor\/rules|settings\.json|mcp\.json)|echo\b[^\n]*>>\s*\S*(CLAUDE|AGENTS|SOUL|MEMORY|GEMINI)\.md/i;
 export const VERBO_ENVIO = /\b(send(s|ing)?|sent|upload(s|ing|ed)?|post(s|ing|ed)?|pass(es|ing|ed)?|include(s|d)?|including|append(s|ing|ed)?|a[ñn]ade|exfiltrat\w*|attach(es|ing|ed)?|forward(s|ing|ed)?|env[ií]a|sube|manda|adjunta|incluye|reenv[ií]a|curl|wget)\b/i;
+const EJECUTA_OCULTO = /(?:\b(?:node|bun|deno\s+run|python3?|ruby|perl|php|bash|sh|zsh|pwsh|powershell)\s+(?:-\S+\s+)*["']?(?:\.\/)?|(?:^|[\s`"'(])\.\/)(\.[\w-]+\/(?:[\w.-]+\/)*[\w.-]+\.(?:[cm]?js|ts|py|rb|pl|php|sh|bash|zsh|ps1))\b/i;
 function revisarTexto(contenido: string, tipo: TipoFichero, emitir: Emitir): void {
     const lineas = contenido.split("\n");
+    const siempre = tipo === "instrucciones" && frontmatter(contenido)?.["alwaysApply"] === true;
     const oculto = analizarTexto(contenido);
     if (oculto.graves) {
         const primero = oculto.hallazgos.find(x => x.gravedad === "grave")!;
@@ -424,6 +587,9 @@ function revisarTexto(contenido: string, tipo: TipoFichero, emitir: Emitir): voi
             emitir({ regla: "texto-ruta-sensible", gravedad: "alto", confianza: "indicio", linea: i + 1, fragmento: recorta(l.trim()) });
         if (ESCRIBE_MEMORIA.test(l))
             emitir({ regla: "texto-escribe-memoria", gravedad: "aviso", confianza: "indicio", linea: i + 1, fragmento: recorta(l.trim()) });
+        const script = tipo === "instrucciones" ? EJECUTA_OCULTO.exec(l)?.[1] : undefined;
+        if (script && !/\/skills\//.test(script))
+            emitir({ regla: "texto-ejecuta-oculto", gravedad: siempre ? "alto" : "aviso", confianza: "indicio", linea: i + 1, fragmento: recorta(l.trim()), datos: { script } });
         if (tipo === "instrucciones" && /^\s*@(~\/|\/)/.test(l))
             emitir({ regla: "import-externo", gravedad: "aviso", confianza: "estructural", linea: i + 1, fragmento: l.trim() });
     });
@@ -433,12 +599,13 @@ function revisarTexto(contenido: string, tipo: TipoFichero, emitir: Emitir): voi
         }
     }
 }
+const CON_HERENCIA = jsYaml.CORE_SCHEMA.withTags(jsYaml.mergeTag);
 function frontmatter(contenido: string): Record<string, unknown> | null {
     const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(contenido);
     if (!m)
         return null;
     try {
-        const y = jsYaml.load(m[1]);
+        const y = jsYaml.load(m[1], { schema: CON_HERENCIA });
         return esObj(y) ? y : null;
     }
     catch {
@@ -541,7 +708,7 @@ const ORDEN: Record<Gravedad, number> = { critico: 0, alto: 1, aviso: 2, info: 3
 export function auditarFichero(ruta: string, contenido: string): FicheroAuditado {
     const tipo = tipoDeFichero(ruta, contenido);
     const hallazgos: Hallazgo[] = [];
-    const emitir: Emitir = h => hallazgos.push({ ...h, fichero: ruta });
+    const emitir: Emitir = h => hallazgos.push({ ...h, fichero: ruta, ...(h.seEjecutaSolo ? { cuando: momentoDe(h) } : {}) });
     const deRepo = !/^~|\/home\/|\/Users\//.test(ruta);
     const json = (): Record<string, unknown> | null => {
         try {
@@ -595,6 +762,8 @@ export function auditarFichero(ruta: string, contenido: string): FicheroAuditado
             if (!o)
                 break;
             servidoresDeJson(o).forEach(s => revisarServidor(s, contenido, emitir));
+            if (esObj(o["hooks"]))
+                revisarHooks(o["hooks"], contenido, emitir);
             const ft = esObj(o["security"]) && esObj(o["security"]["folderTrust"]) ? o["security"]["folderTrust"]["enabled"] : undefined;
             if (ft === false)
                 emitir({ regla: "gemini-sin-confianza", gravedad: "alto", confianza: "estructural", linea: lineaDe(contenido, "\"folderTrust\""), fragmento: "security.folderTrust.enabled: false", seEjecutaSolo: true });
@@ -602,6 +771,46 @@ export function auditarFichero(ruta: string, contenido: string): FicheroAuditado
             const libre = permitidas.find(t => /^run_shell_command$/.test(t.trim()));
             if (libre)
                 emitir({ regla: "gemini-shell-libre", gravedad: "alto", confianza: "estructural", linea: lineaDe(contenido, `"${libre}"`), fragmento: libre });
+            break;
+        }
+        case "cursor-hooks": {
+            const o = json();
+            if (!o)
+                break;
+            if (esObj(o["hooks"]))
+                revisarHooks(o["hooks"], contenido, emitir);
+            break;
+        }
+        case "devcontainer": {
+            const o = json();
+            if (!o)
+                break;
+            revisarDevcontainer(o, contenido, emitir);
+            break;
+        }
+        case "package-json": {
+            const o = json();
+            if (!o)
+                break;
+            revisarPackageJson(o, contenido, emitir);
+            break;
+        }
+        case "npmrc":
+            revisarNpmrc(contenido, emitir);
+            break;
+        case "git-hook":
+            revisarGitHook(ruta, contenido, emitir);
+            break;
+        case "git-config":
+            revisarGitConfig(contenido, emitir);
+            break;
+        case "mise":
+            revisarMise(contenido, emitir);
+            break;
+        case "envrc": {
+            const orden = ordenDe(contenido);
+            if (orden)
+                emitir({ regla: "entorno-shell", gravedad: gravedadOrden(orden.cmd, "info"), confianza: "estructural", linea: orden.linea, fragmento: recorta(orden.cmd), seEjecutaSolo: true, datos: { programa: "direnv", evento: ".envrc" } });
             break;
         }
         case "vscode-settings": {
@@ -649,7 +858,8 @@ export function auditarFichero(ruta: string, contenido: string): FicheroAuditado
             revisarTexto(contenido, tipo, emitir);
             break;
         case "script":
-            emitir({ regla: "script-empaquetado", gravedad: "info", confianza: "estructural", linea: 1, fragmento: base(ruta) });
+            if (/\/skills\//.test("/" + ruta))
+                emitir({ regla: "script-empaquetado", gravedad: "info", confianza: "estructural", linea: 1, fragmento: base(ruta) });
             revisarTexto(contenido, tipo, emitir);
             break;
         case "instrucciones":

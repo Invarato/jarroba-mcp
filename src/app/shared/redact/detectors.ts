@@ -9,7 +9,7 @@ export interface Detector {
     validate?: (m: string) => boolean;
     entropyMin?: number;
     defaultOff?: boolean;
-    placeholder?: string;
+    placeholder?: string | ((valor: string) => string);
     keywords?: string[];
 }
 export function stripAnsi(text: string): string {
@@ -127,9 +127,9 @@ export const DETECTORS: Detector[] = [
     { id: "jwt", label: "JSON Web Token (JWT)", category: "secret", regex: /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g, placeholder: "JWT.REDACTED.REDACTED" },
     { id: "aws-key", label: "AWS Access Key ID", category: "secret", regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, placeholder: "AKIAXXXXXXXXXXXXXXXX" },
     { id: "azure-conn-key", label: "Clave de cadena de conexi\u00F3n Azure", category: "secret", group: 1, regex: /\b(?:AccountKey|SharedAccessKey)=([A-Za-z0-9+/]{20,}={0,2})/g, placeholder: "REDACTED" },
-    { id: "gcp-key", label: "Google API Key", category: "secret", regex: /\bAIza[0-9A-Za-z_-]{35}\b/g, placeholder: "AIzaXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" },
-    { id: "github-token", label: "GitHub token", category: "secret", regex: /\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b/g, placeholder: "ghp_REDACTED" },
-    { id: "gitlab-token", label: "GitLab token", category: "secret", regex: /\bglpat-[A-Za-z0-9_-]{20,300}(?:\.[0-9a-z]{9})?\b/g, placeholder: "glpat-REDACTED" },
+    { id: "gcp-key", label: "Google API Key", category: "secret", regex: /\b(?:AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])|AQ\.Ab[0-9A-Za-z_-]{40,})/g, placeholder: "AIzaXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" },
+    { id: "github-token", label: "GitHub token", category: "secret", regex: /\b(?:gh[pousr]_[A-Za-z0-9]{36}\b|gh[pousr]_[0-9]{1,12}_eyJ[A-Za-z0-9_-]{6,300}\.eyJ[A-Za-z0-9_-]{6,2000}\.[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{22,}\b)/g, placeholder: "ghp_REDACTED" },
+    { id: "gitlab-token", label: "GitLab token", category: "secret", regex: /\bglpat-[A-Za-z0-9_-]{20,300}(?:\.[0-9a-z]{2})?(?:\.[0-9a-z]{9})?\b/g, placeholder: "glpat-REDACTED" },
     { id: "slack-token", label: "Slack token", category: "secret", regex: /\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Za-z0-9]+-\d+-[A-Za-z0-9]+)\b/g, placeholder: "xoxb-REDACTED" },
     { id: "slack-webhook", label: "Slack webhook", category: "secret", regex: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g, placeholder: "https://hooks.slack.com/services/REDACTED" },
     { id: "airtable-pat", label: "Airtable token", category: "secret", regex: /\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}\b/g, placeholder: "patREDACTED" },
@@ -144,7 +144,7 @@ export const DETECTORS: Detector[] = [
     { id: "groq-key", label: "Groq key", category: "secret", regex: /\bgsk_[A-Za-z0-9]{20,}\b/g, placeholder: "gsk_REDACTED" },
     { id: "replicate-key", label: "Replicate token", category: "secret", regex: /\br8_[A-Za-z0-9]{20,}\b/g, placeholder: "r8_REDACTED" },
     { id: "npm-token", label: "npm token", category: "secret", regex: /\bnpm_[A-Za-z0-9]{36}\b/g, placeholder: "npm_REDACTED" },
-    { id: "bearer", label: "Cabecera Bearer", category: "secret", regex: /\bBearer\s+[A-Za-z0-9._-]{12,}/g, placeholder: "Bearer REDACTED" },
+    { id: "bearer", label: "Cabecera Bearer o Basic", category: "secret", regex: /\bBearer\s+[A-Za-z0-9._-]{12,}|(?<=\b[Aa]uthorization["']?[ \t]?[:=][ \t]?["']?)[Bb]asic[ \t]+[A-Za-z0-9+/]{6,}={0,2}/g, placeholder: v => (/^b(?=asic)/i.test(v) ? "Basic" : "Bearer") + " REDACTED" },
     { id: "email", label: "Correo electr\u00F3nico", category: "pii", regex: /(?<![A-Za-z0-9._%+-])(?<!:\/\/[^\s/:@]+:)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, placeholder: "email@redacted.com" },
     { id: "url-auth", label: "Credencial en URL", category: "pii", regex: /:\/\/[^:\s/]+:([^@\s]+)@/g, group: 1, placeholder: "REDACTED" },
     { id: "mac", label: "Direcci\u00F3n MAC", category: "pii", regex: /\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g, placeholder: "00:00:00:00:00:00" },

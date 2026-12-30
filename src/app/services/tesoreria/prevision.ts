@@ -59,6 +59,7 @@ const isoDe = (d: number) => new Date(d * DIA).toISOString().slice(0, 10);
 const mediana = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const AEAT = /\b(aeat|agencia\s+(estatal\s+de\s+administraci[oó]n\s+)?tributaria|hacienda|impuestos?|modelo\s*\d{3}|mod\.?\s*(303|111|115|130|202|200|349|390))\b/i;
 const TGSS = /\b(tgss|tesorer[ií]a\s+general|seguridad\s+social|seg\.?\s*soc|cotizaci[oó]n|cuota\s+aut[oó]nomos|reta)\b/i;
+const ANUAL = /\b(renta|(modelo|mod\.?)\s*(100|200))\b/i;
 export function normalizar(concepto: string): string {
     return concepto.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
         .replace(/\b\d{1,2}[/.-]\d{1,2}([/.-]\d{2,4})?\b/g, " ")
@@ -91,8 +92,14 @@ export function siguiente(iso: string, p: Periodo): string {
 }
 export function proximoPlazoAeat(despuesDe: string): string {
     const a = Number(despuesDe.slice(0, 4));
-    const plazos = [`${a}-01-30`, `${a}-04-20`, `${a}-07-20`, `${a}-10-20`, `${a + 1}-01-30`];
+    const plazos = [`${a}-01-30`, `${a}-04-20`, `${a}-07-20`, `${a}-10-20`, `${a + 1}-01-30`].map(alLaborable);
     return plazos.find((p) => p > despuesDe)!;
+}
+function alLaborable(iso: string): string {
+    let d = Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) / DIA;
+    while ([0, 6].includes(new Date(d * DIA).getUTCDay()))
+        d++;
+    return isoDe(d);
 }
 export function ultimoHabil(despuesDe: string): string {
     let a = Number(despuesDe.slice(0, 4)), m = Number(despuesDe.slice(5, 7));
@@ -116,7 +123,7 @@ export function analizar(movs: Movimiento[]): Analisis {
     for (const m of ordenados) {
         if (!m.importe)
             continue;
-        const fiscal = AEAT.test(m.concepto) ? "aeat" : TGSS.test(m.concepto) ? "tgss" : "";
+        const fiscal = m.importe > 0 ? "" : AEAT.test(m.concepto) ? (ANUAL.test(m.concepto) ? "" : "aeat") : TGSS.test(m.concepto) ? "tgss" : "";
         const k = `${m.importe > 0 ? "+" : "-"}${fiscal ? `#${fiscal} ` : ""}${normalizar(m.concepto)}`;
         if (k.length < 3)
             continue;

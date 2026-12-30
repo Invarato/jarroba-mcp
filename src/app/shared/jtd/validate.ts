@@ -1,3 +1,4 @@
+import { limpiaValores } from "../svg-valores";
 export const JTD_SHAPE_NAMES = [
     "rect",
     "round",
@@ -155,6 +156,11 @@ export function validateJtd(input: string | unknown): JtdValidation {
     const pst = doc["poster"];
     if (pst != null && !(typeof pst === "string" ? JTD_POSTER_NAMES.includes(pst) : typeof pst === "object" && [(pst as Record<string, unknown>)["w"], (pst as Record<string, unknown>)["h"]].every(v => typeof v === "number" && v > 0)))
         warnings.push(`poster ${JSON.stringify(pst)} no válido; se importa sin marco de página. Válidos: ${JTD_POSTER_NAMES.join(", ")} o {"w":N,"h":N}.`);
+    let raros = 0;
+    limpiaValores(doc, { alDescartar: (ruta, valor) => { if (++raros <= 20)
+            warnings.push(`${ruta}: ${JSON.stringify(valor)?.slice(0, 60)} no es un color o un número válido → se usa el valor por defecto.`); } });
+    if (raros > 20)
+        warnings.push(`… y ${raros - 20} valores más que no son un color o un número válido.`);
     const nodesArr = Array.isArray(doc["nodes"]) ? doc["nodes"] as Record<string, unknown>[] : [];
     const chartsArr = Array.isArray(doc["charts"]) ? doc["charts"] as Record<string, unknown>[] : [];
     const edgesArr = Array.isArray(doc["edges"]) ? doc["edges"] as Record<string, unknown>[] : [];

@@ -1,7 +1,8 @@
+import { inferirPaso, leerFecha } from "./forecast-lectura";
 import { Datos, Modelo, Tabla, TipoModelo, entrenar, generador, leerCsv, preparar } from "./explicar-modelos";
 export type Tarea = "clasificacion" | "regresion";
 export type TipoColumna = "numerica" | "categorica" | "fecha" | "texto" | "id";
-export type CodigoAviso = "desbalance" | "constante" | "huecos" | "fuga" | "id" | "muestreado" | "alta-cardinalidad" | "pocas-filas";
+export type CodigoAviso = "desbalance" | "constante" | "huecos" | "fuga" | "id" | "muestreado" | "alta-cardinalidad" | "pocas-filas" | "grupos" | "orden-temporal" | "pocas-clases";
 export type CodigoError = "vacio" | "pocas-filas" | "objetivo-no-existe" | "objetivo-no-valido" | "sin-variables";
 export type ClaveModelo = "base" | TipoModelo;
 export type Metrica = "accuracy" | "f1-macro" | "r2" | "mae";
@@ -37,6 +38,10 @@ export interface Triaje {
     columnas: ColumnaTriaje[];
     avisos: AvisoTriaje[];
     modelos: ModeloTriaje[];
+    validacion: {
+        tipo: "azar" | "grupos" | "temporal";
+        columna?: string;
+    };
     recomendado: {
         clave: ClaveModelo;
         bateALaBase: boolean;
@@ -85,6 +90,85 @@ function tipoDe(nombre: string, vals: string[], nFilas: number): TipoColumna {
         return "numerica";
     return distintos <= Math.max(20, nFilas * 0.05) ? "categorica" : "texto";
 }
+const palabras = (nombre: string) => nombre.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ");
+const NOMBRE_GRUPO = /(^| )(id|identificador|c[oó]digo|dni|nif|uuid|client[ea]?|customer|usuario|user|paciente|patient|sujeto|subject|empleado|employee|alumno|student|hogar|household|cuenta|account|expediente|matr[ií]cula)( |$)/i;
+const NOMBRE_TIEMPO = /(^| )(fecha|d[ií]a|semana|mes|trimestre|a[ñn]o|hora|date|day|week|month|quarter|year|hour|time|timestamp|periodo?|period)( |$)/i;
+const ordenados = (v: readonly (string | number)[]) => v.every((x, i) => i === 0 || x >= v[i - 1]) || v.every((x, i) => i === 0 || x <= v[i - 1]);
+function ordenTemporal(t: Tabla, filas: string[][], iObj: number, K: number): {
+    j: number;
+    clave: (string | number)[];
+} | null {
+    for (let j = 0; j < t.columnas.length; j++) {
+        if (j === iObj)
+            continue;
+        const v = filas.map(f => (f[j] ?? "").trim());
+        if (v.some(x => x === ""))
+            continue;
+        const claves: (string | number)[][] = [];
+        if (v.every(x => FECHA.test(x))) {
+            for (const o of ["dia-mes", "mes-dia"] as const) {
+                const f = v.map(x => leerFecha(x, o));
+                if (f.every(x => x !== null))
+                    claves.push(f.map(x => `${x!.fecha} ${x!.hora}`));
+            }
+        }
+        else if (NOMBRE_TIEMPO.test(palabras(t.columnas[j])) && v.every(x => Number.isFinite(numero(x))))
+            claves.push(v.map(numero));
+        for (const c of claves) {
+            const unicas = [...new Set(c)];
+            if (unicas.length < 2 * (K + 1))
+                continue;
+            const serie = typeof c[0] === "string" && unicas.length === c.length && inferirPaso((unicas as string[]).map(x => x.slice(0, 10)).sort()) !== null;
+            if (ordenados(c) || serie)
+                return { j, clave: c };
+        }
+    }
+    return null;
+}
+function spearman(a: number[], b: number[]): number {
+    const rangos = (v: number[]) => { const o = v.map((x, i) => [x, i] as const).sort((p, q) => p[0] - q[0]), r = new Array<number>(v.length); for (let i = 0; i < o.length;) {
+        let k = i;
+        while (k + 1 < o.length && o[k + 1][0] === o[i][0])
+            k++;
+        for (let h = i; h <= k; h++)
+            r[o[h][1]] = (i + k) / 2;
+        i = k + 1;
+    } return r; };
+    const x = rangos(a), y = rangos(b), m = (a.length - 1) / 2;
+    let xy = 0, xx = 0, yy = 0;
+    x.forEach((v, i) => { xy += (v - m) * (y[i] - m); xx += (v - m) ** 2; yy += (y[i] - m) ** 2; });
+    return xx && yy ? xy / Math.sqrt(xx * yy) : 0;
+}
+function gruposDe(t: Tabla, filas: string[][], iObj: number, K: number): {
+    columna: string;
+    j: number | null;
+    clave: string[];
+    n: number;
+} | null {
+    const n = filas.length, cols = t.columnas.map((nombre, j) => { const v = filas.map(f => (f[j] ?? "").trim()); return { nombre, j, v, d: new Set(v.filter(x => x !== "")).size }; }).filter(c => c.j !== iObj);
+    for (const c of cols) {
+        const nombre = palabras(c.nombre);
+        if (NOMBRE_GRUPO.test(nombre) && !/postal|zip|tipo|type/i.test(nombre) && c.d >= Math.max(10, K) && c.d <= 0.95 * n && c.v.every(x => !Number.isFinite(numero(x)) || Number.isInteger(numero(x)))) {
+            return { columna: c.nombre, j: c.j, clave: c.v.map((x, i) => x || `sin-${i}`), n: c.d };
+        }
+    }
+    const medias = cols.filter(c => c.d > 20 && c.d <= 0.5 * n && c.v.every(x => Number.isFinite(numero(x))));
+    for (let a = 0; a < medias.length; a++)
+        for (let b = a + 1; b < medias.length; b++) {
+            const A = medias[a], B = medias[b], pares = new Map<string, [
+                number,
+                number
+            ]>();
+            A.v.forEach((x, i) => pares.set(`${x}|${B.v[i]}`, [numero(x), numero(B.v[i])]));
+            if (pares.size > 1.1 * Math.max(A.d, B.d) || pares.size > 0.5 * n)
+                continue;
+            const p = [...pares.values()];
+            if (Math.abs(spearman(p.map(x => x[0]), p.map(x => x[1]))) > 0.95)
+                continue;
+            return { columna: `${A.nombre} + ${B.nombre}`, j: null, clave: A.v.map((x, i) => `${x}|${B.v[i]}`), n: pares.size };
+        }
+    return null;
+}
 function barajar<T>(xs: T[], r: () => number): T[] {
     const a = xs.slice();
     for (let i = a.length - 1; i > 0; i--) {
@@ -127,6 +211,7 @@ export function triar(o: OpcionesTriaje): Triaje | ErrorTriaje {
     const r = generador(semilla), avisos: AvisoTriaje[] = [];
     const filasTotales = tabla.filas.length;
     let filas = tabla.filas.filter(f => !vacia(f[iObj] ?? ""));
+    const tiempo = ordenTemporal(tabla, filas, iObj, K), claveT = new Map(tiempo ? filas.map((f, i) => [f, tiempo.clave[i]]) : []);
     if (filas.length > MAX_FILAS_TRIAJE) {
         filas = barajar(filas, r).slice(0, MAX_FILAS_TRIAJE);
         avisos.push({ codigo: "muestreado", valor: MAX_FILAS_TRIAJE });
@@ -139,16 +224,26 @@ export function triar(o: OpcionesTriaje): Triaje | ErrorTriaje {
         tarea = "regresion";
     else
         return { error: "objetivo-no-valido" };
+    if (tarea === "regresion" && distintosY.length >= 3 && distintosY.length <= 10 && yTxt.length >= 10 * distintosY.length && distintosY.every(v => Number.isInteger(numero(v)))) {
+        avisos.push({ codigo: "pocas-clases", columna: tabla.columnas[iObj], valor: distintosY.length });
+    }
+    const grupos = tiempo ? null : gruposDe(tabla, filas, iObj, K);
+    if (tiempo)
+        avisos.push({ codigo: "orden-temporal", columna: tabla.columnas[tiempo.j] });
+    if (grupos)
+        avisos.push({ codigo: "grupos", columna: grupos.columna, valor: grupos.n });
     const columnas: ColumnaTriaje[] = tabla.columnas.map((nombre, j) => {
         const vals = filas.map(f => f[j] ?? ""), llenas = vals.filter(v => !vacia(v));
         return { nombre, tipo: j === iObj ? (tarea === "regresion" ? "numerica" : "categorica") : tipoDe(nombre, vals, filas.length), huecos: 1 - llenas.length / (vals.length || 1), distintos: new Set(llenas).size, usada: false };
     });
+    if (grupos && grupos.j !== null)
+        columnas[grupos.j].tipo = "id";
     columnas.forEach((c, j) => {
         if (j === iObj)
             return;
         if (c.distintos <= 1)
             avisos.push({ codigo: "constante", columna: c.nombre });
-        if (c.tipo === "id")
+        if (c.tipo === "id" && j !== grupos?.j)
             avisos.push({ codigo: "id", columna: c.nombre });
         if (c.huecos > 0)
             avisos.push({ codigo: "huecos", columna: c.nombre, valor: Number(c.huecos.toFixed(3)) });
@@ -167,8 +262,33 @@ export function triar(o: OpcionesTriaje): Triaje | ErrorTriaje {
     if (filas.length < 10 * usadas.length)
         avisos.push({ codigo: "pocas-filas", valor: filas.length });
     const t: Tabla = { columnas: [...usadas.map(j => tabla!.columnas[j]), tabla.columnas[iObj]], filas: filas.map(f => [...usadas.map(j => f[j] ?? ""), f[iObj]]) };
-    const objT = usadas.length, orden = barajar(filas.map((_, i) => i), generador(semilla + 1)), pliegue = new Array<number>(filas.length);
-    orden.forEach((i, k) => (pliegue[i] = k % K));
+    const objT = usadas.length, indices = filas.map((_, i) => i), orden = barajar(indices, generador(semilla + 1)), pliegue = new Array<number>(filas.length);
+    let enEntreno = (i: number, f: number) => pliegue[i] !== f;
+    if (tiempo) {
+        const clave = filas.map(f => claveT.get(f)!), porTiempo = indices.slice().sort((a, b) => (clave[a] < clave[b] ? -1 : clave[a] > clave[b] ? 1 : a - b));
+        porTiempo.forEach((i, k) => {
+            const antes = porTiempo[k - 1], tramo = Math.floor((k * (K + 1)) / porTiempo.length) - 1;
+            pliegue[i] = k > 0 && clave[antes] === clave[i] ? pliegue[antes] : tramo;
+        });
+        enEntreno = (i, f) => pliegue[i] < f;
+    }
+    else if (grupos) {
+        const porGrupo = new Map<string, number[]>(), tam = new Array<number>(K).fill(0);
+        for (const i of orden) {
+            const l = porGrupo.get(grupos.clave[i]);
+            if (l)
+                l.push(i);
+            else
+                porGrupo.set(grupos.clave[i], [i]);
+        }
+        for (const l of [...porGrupo.values()].sort((a, b) => b.length - a.length)) {
+            const f = tam.indexOf(Math.min(...tam));
+            l.forEach(i => (pliegue[i] = f));
+            tam[f] += l.length;
+        }
+    }
+    else
+        orden.forEach((i, k) => (pliegue[i] = k % K));
     const claves: ClaveModelo[] = ["base", ...MODELOS];
     const res = new Map<ClaveModelo, {
         acc: number;
@@ -178,11 +298,13 @@ export function triar(o: OpcionesTriaje): Triaje | ErrorTriaje {
     }[]>(claves.map(c => [c, []]));
     const fugas = new Map<number, number[]>();
     for (let f = 0; f < K; f++) {
-        const entreno = new Set(filas.map((_, i) => i).filter(i => pliegue[i] !== f));
+        const entreno = new Set(indices.filter(i => enEntreno(i, f)));
+        if (!entreno.size || !pliegue.includes(f))
+            continue;
         const d = preparar(t, objT, MAX_FILAS_TRIAJE, "media", entreno, "onehot");
         if (!d)
             return { error: "objetivo-no-valido" };
-        const tr = d.origen.map((o2, i) => (entreno.has(o2) ? i : -1)).filter(i => i >= 0), te = d.origen.map((o2, i) => (entreno.has(o2) ? -1 : i)).filter(i => i >= 0);
+        const tr = d.origen.map((o2, i) => (entreno.has(o2) ? i : -1)).filter(i => i >= 0), te = d.origen.map((o2, i) => (pliegue[o2] === f ? i : -1)).filter(i => i >= 0);
         const sub = (ids: number[]): Datos => ({ ...d, X: ids.map(i => d.X[i]), y: ids.map(i => d.y[i]) });
         const dTr = sub(tr), dTe = sub(te);
         const base = tarea === "clasificacion" ? (dTr.y.filter(v => v === 1).length >= dTr.y.length / 2 ? 1 : 0) : dTr.y.reduce((s, v) => s + v, 0) / (dTr.y.length || 1);
@@ -217,10 +339,13 @@ export function triar(o: OpcionesTriaje): Triaje | ErrorTriaje {
         const v = res.get(clave)!.map(x => valor(x, principal)), media = v.reduce((s, x) => s + x, 0) / v.length;
         const desv = Math.sqrt(v.reduce((s, x) => s + (x - media) ** 2, 0) / v.length);
         const v2 = res.get(clave)!.map(x => valor(x, secundaria));
-        return { clave, metrica: principal, media: r4(media), desv: r4(desv), pliegues: K, secundaria: { metrica: secundaria, media: r4(v2.reduce((s, x) => s + x, 0) / v2.length) } };
+        return { clave, metrica: principal, media: r4(media), desv: r4(desv), pliegues: v.length, secundaria: { metrica: secundaria, media: r4(v2.reduce((s, x) => s + x, 0) / v2.length) } };
     });
     const base = modelos[0];
-    const bateBase = (m: ModeloTriaje) => m.media - base.media > Math.max(0.01, m.desv);
+    const minimo = Math.max(0.01, grupos ? 1 / Math.sqrt(grupos.n) : 0);
+    const siempreLoMismo = grupos && principal === "accuracy" ? Math.max(...distintosY.map(v => yTxt.filter(x => x === v).length)) / yTxt.length : -Infinity;
+    const deLaBase = Math.max(base.media, siempreLoMismo);
+    const bateBase = (m: ModeloTriaje) => !(tiempo && principal === "r2" && m.media <= 0) && m.media - deLaBase > Math.max(minimo, m.desv);
     const mejor = modelos.slice(1).reduce((a, b) => (b.media > a.media ? b : a));
     const elegido = bateBase(mejor) ? modelos.slice(1).find(m => bateBase(m) && m.media + m.desv >= mejor.media - mejor.desv) ?? mejor : null;
     const ref = elegido ?? mejor;
@@ -233,6 +358,7 @@ export function triar(o: OpcionesTriaje): Triaje | ErrorTriaje {
         columnas,
         avisos,
         modelos,
+        validacion: tiempo ? { tipo: "temporal", columna: tabla.columnas[tiempo.j] } : grupos ? { tipo: "grupos", columna: grupos.columna } : { tipo: "azar" },
         recomendado: {
             clave: elegido ? elegido.clave : "base",
             bateALaBase: !!elegido,

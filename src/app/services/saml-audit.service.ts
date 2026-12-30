@@ -1,6 +1,6 @@
 import { DETECTORS } from "../shared/redact/detectors";
 export type Gravedad = "critico" | "alto" | "aviso" | "info";
-export type ReglaSaml = "sin-firma" | "algoritmo-firma-debil" | "algoritmo-digest-debil" | "ids-duplicados" | "referencia-no-coincide" | "sin-notonorafter" | "expirado" | "sin-audience" | "sin-inresponseto" | "sin-cifrar" | "estado-no-exito" | "secreto-en-atributo" | "xml-invalido" | "doctype-presente" | "comentario-en-identidad" | "transformacion-peligrosa" | "sin-recipient" | "sin-destination" | "recipient-no-coincide" | "issuer-no-coincide" | "firma-invalida" | "certificado-distinto" | "certificado-idp-caducado";
+export type ReglaSaml = "sin-firma" | "peticion-sin-firma" | "asercion-cifrada" | "algoritmo-firma-debil" | "algoritmo-digest-debil" | "ids-duplicados" | "referencia-no-coincide" | "sin-notonorafter" | "expirado" | "sin-audience" | "sin-inresponseto" | "sin-cifrar" | "estado-no-exito" | "secreto-en-atributo" | "xml-invalido" | "doctype-presente" | "comentario-en-identidad" | "transformacion-peligrosa" | "sin-recipient" | "sin-destination" | "recipient-no-coincide" | "issuer-no-coincide" | "firma-invalida" | "certificado-distinto" | "certificado-idp-caducado";
 export interface HallazgoSaml {
     regla: ReglaSaml;
     gravedad: Gravedad;
@@ -211,7 +211,7 @@ function pareceSecreto(valor: string): boolean {
     return SECRETOS.some(d => { d.regex.lastIndex = 0; const m = d.regex.exec(valor); return !!m && (!d.validate || d.validate(m[0])); });
 }
 const ALGORITMO_DEBIL = /(#|\/)(rsa-sha1|hmac-sha1|dsa-sha1|sha1)$/i;
-function auditar(raiz: NodoXml, xml: string): HallazgoSaml[] {
+function auditar(raiz: NodoXml, xml: string, entrada: string): HallazgoSaml[] {
     const hallazgos: HallazgoSaml[] = [];
     const emitir = (h: HallazgoSaml) => hallazgos.push(h);
     const dtd = /<!(?:DOCTYPE|ENTITY)\b[^>]{0,120}/i.exec(xml);
@@ -224,10 +224,23 @@ function auditar(raiz: NodoXml, xml: string): HallazgoSaml[] {
     const assertion = buscar(raiz, "Assertion");
     const foco = assertion ?? raiz;
     const firmas = buscarTodos(raiz, "Signature");
-    if (!firmas.length) {
-        emitir({ regla: "sin-firma", gravedad: "critico", fragmento: "" });
+    const cifrada = !assertion && !!buscar(raiz, "EncryptedAssertion");
+    if (cifrada)
+        emitir({ regla: "asercion-cifrada", gravedad: "info", fragmento: "<EncryptedAssertion>" });
+    const query = entrada.trim().startsWith("<") ? "" : /\S*(?:^|[?&#])(?:SAMLRequest|SAMLResponse)=\S*/.exec(entrada.trim())?.[0] ?? "";
+    const algUrl = /[?&]Signature=[^&\s]/.test(query) ? decodeURIComponent(/[?&]SigAlg=([^&\s]+)/.exec(query)?.[1].replace(/%(?![0-9a-f]{2})/gi, "%25") ?? "") : null;
+    if (algUrl !== null) {
+        if (ALGORITMO_DEBIL.test(algUrl))
+            emitir({ regla: "algoritmo-firma-debil", gravedad: "alto", fragmento: algUrl, datos: { algoritmo: algUrl } });
     }
-    else {
+    else if (!firmas.length) {
+        if (/Request$|^LogoutResponse$/.test(raiz.nombre)) {
+            emitir({ regla: "peticion-sin-firma", gravedad: raiz.nombre === "AuthnRequest" ? "info" : "aviso", fragmento: `<${raiz.nombre}>` });
+        }
+        else
+            emitir({ regla: "sin-firma", gravedad: cifrada ? "aviso" : "critico", fragmento: "" });
+    }
+    if (firmas.length) {
         for (const firma of firmas) {
             const metodoFirma = buscar(firma, "SignatureMethod");
             const alg = metodoFirma?.atributos["Algorithm"] ?? "";
@@ -244,17 +257,19 @@ function auditar(raiz: NodoXml, xml: string): HallazgoSaml[] {
             if (digAlg && ALGORITMO_DEBIL.test(digAlg)) {
                 emitir({ regla: "algoritmo-digest-debil", gravedad: "alto", fragmento: digAlg, datos: { algoritmo: digAlg } });
             }
-            const referencia = buscar(firma, "Reference");
-            const uri = (referencia?.atributos["URI"] ?? "").replace(/^#/, "");
-            const idDelFoco = foco.atributos["ID"] ?? "";
-            if (uri && idDelFoco && uri !== idDelFoco) {
-                emitir({
-                    regla: "referencia-no-coincide",
-                    gravedad: "critico",
-                    fragmento: `<Reference URI="#${uri}"> ≠ ID="${idDelFoco}"`,
-                    datos: { uriFirmada: uri, idLeido: idDelFoco },
-                });
-            }
+        }
+        const uriDe = (f: NodoXml) => (buscar(f, "Reference")?.atributos["URI"] ?? "").replace(/^#/, "");
+        const sinCubrir: NodoXml[] = [];
+        (function baja(n: NodoXml, cubierto: boolean) {
+            const ok = cubierto || n.hijos.some(h => h.nombre === "Signature" && (uriDe(h) === "" || uriDe(h) === n.atributos["ID"]));
+            if (!ok && (n.nombre === "Assertion" || (!assertion && n === raiz && firmas.some(f => n.hijos.includes(f)))))
+                sinCubrir.push(n);
+            for (const h of n.hijos)
+                baja(h, ok);
+        })(raiz, false);
+        for (const n of sinCubrir) {
+            const uri = firmas.map(uriDe).join(", "), id = n.atributos["ID"] ?? "";
+            emitir({ regla: "referencia-no-coincide", gravedad: "critico", fragmento: `<Reference URI="#${uri}"> ≠ ID="${id}"`, datos: { uriFirmada: uri, idLeido: id } });
         }
     }
     const ids = new Map<string, number>();
@@ -271,7 +286,8 @@ function auditar(raiz: NodoXml, xml: string): HallazgoSaml[] {
         emitir({ regla: "ids-duplicados", gravedad: "critico", fragmento: idsRepetidos.map(([id, n]) => `${id} (${n}×)`).join(", "), datos: { ids: idsRepetidos.map(([id]) => id).join(",") } });
     }
     const condiciones = buscar(foco, "Conditions");
-    if (!condiciones || !condiciones.atributos["NotOnOrAfter"]) {
+    if (!assertion) { }
+    else if (!condiciones || !condiciones.atributos["NotOnOrAfter"]) {
         emitir({ regla: "sin-notonorafter", gravedad: "alto", fragmento: "" });
     }
     else {
@@ -280,7 +296,7 @@ function auditar(raiz: NodoXml, xml: string): HallazgoSaml[] {
             emitir({ regla: "expirado", gravedad: "info", fragmento: `NotOnOrAfter="${condiciones.atributos["NotOnOrAfter"]}"`, datos: { notOnOrAfter: condiciones.atributos["NotOnOrAfter"] } });
         }
     }
-    if (!buscar(foco, "AudienceRestriction")) {
+    if (assertion && !buscar(foco, "AudienceRestriction")) {
         emitir({ regla: "sin-audience", gravedad: "aviso", fragmento: "" });
     }
     const datosConfirmacion = buscar(foco, "SubjectConfirmationData");
@@ -353,7 +369,7 @@ export async function analizarSaml(entrada: string): Promise<AnalisisSaml | null
         nombre: a.atributos["FriendlyName"] || a.atributos["Name"] || "?",
         valor: buscarTodos(a, "AttributeValue").map(textoDe).join(", "),
     }));
-    const hallazgos = auditar(raiz, xml).sort((a, b) => ORDEN[a.gravedad] - ORDEN[b.gravedad]);
+    const hallazgos = auditar(raiz, xml, entrada).sort((a, b) => ORDEN[a.gravedad] - ORDEN[b.gravedad]);
     const porGravedad: Record<Gravedad, number> = { critico: 0, alto: 0, aviso: 0, info: 0 };
     for (const h of hallazgos)
         porGravedad[h.gravedad]++;

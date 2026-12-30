@@ -1,4 +1,4 @@
-import type { Sal } from "./solubilidad";
+import type { ComplejoSal, Sal } from "./solubilidad";
 export interface FuenteConstante {
     cita: string;
     doi?: string;
@@ -34,10 +34,28 @@ export interface SalTabla {
     nota?: string;
     notaEn?: string;
 }
+export interface ComplejoTabla {
+    id: string;
+    metal: string;
+    ligando: {
+        sistema: string;
+    } | {
+        ion: string;
+    };
+    pasos: {
+        n: number;
+        logBeta: number;
+        formula: string;
+    }[];
+    fuentes: FuenteConstante[];
+    nota?: string;
+    notaEn?: string;
+}
 export interface TablaConstantes {
     acidos: AcidoTabla[];
     indicadores: IndicadorTabla[];
     solubilidad?: SalTabla[];
+    complejos?: ComplejoTabla[];
 }
 export interface Forma {
     formula: string;
@@ -163,7 +181,26 @@ export function salesDeTabla(tabla: TablaConstantes | null): Map<string, Sal & {
                 continue;
             anion = { tipo: "sistema", id: a.id, pKa: a.pKa, carga0: a.carga0 };
         }
-        m.set(k.id, { id: k.id, formula: k.formula, pKs: k.pKs, cation: d.cation, zc: d.zc, m: d.m, n: d.n, anion });
+        const complejos = complejosDe(tabla, d.cation, anion);
+        m.set(k.id, { id: k.id, formula: k.formula, pKs: k.pKs, cation: d.cation, zc: d.zc, m: d.m, n: d.n, anion, ...(complejos.length ? { complejos } : {}) });
     }
     return m;
+}
+function complejosDe(tabla: TablaConstantes | null, cation: string, anion: Sal["anion"]): ComplejoSal[] {
+    const out: ComplejoSal[] = [];
+    for (const c of tabla?.complejos ?? []) {
+        if (c.metal !== cation)
+            continue;
+        const { ligando: l, id, pasos } = c;
+        if ("ion" in l) {
+            if (anion.tipo === "ion" && anion.ion === l.ion)
+                out.push({ id, ligando: { tipo: "anion" }, pasos });
+        }
+        else {
+            const a = tabla?.acidos.find(x => x.id === l.sistema);
+            if (a)
+                out.push({ id, ligando: { tipo: "sistema", id: a.id, pKa: a.pKa, carga0: a.carga0 }, pasos });
+        }
+    }
+    return out;
 }

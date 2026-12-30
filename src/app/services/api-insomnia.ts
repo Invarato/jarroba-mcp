@@ -1,4 +1,4 @@
-import { ApiAuth, ApiColeccion, ApiCuerpo, ApiPeticion, ResultadoImport, campo, cuerpoVacio, authVacia, peticionVacia, partirUrl, msg, MsgConv, } from "./api-ir";
+import { ApiAuth, ApiColeccion, ApiCuerpo, ApiPeticion, ResultadoImport, campo, cuerpoVacio, authVacia, peticionVacia, partirUrl, msg, MsgConv, TEXTOS_ES, TextosApi, cuerpoGraphql, } from "./api-ir";
 export function esInsomnia(x: unknown): boolean {
     if (!esObj(x))
         return false;
@@ -7,7 +7,7 @@ export function esInsomnia(x: unknown): boolean {
     return x["_type"] === "export" || typeof x["__export_format"] === "number"
         || x["resources"].some(r => esObj(r) && typeof r["_type"] === "string");
 }
-export function leerInsomnia(texto: string): ResultadoImport {
+export function leerInsomnia(texto: string, textos: TextosApi = TEXTOS_ES): ResultadoImport {
     let raiz: unknown;
     try {
         raiz = JSON.parse(texto);
@@ -27,13 +27,13 @@ export function leerInsomnia(texto: string): ResultadoImport {
             porId.set(id, r);
     }
     const nombre = texto1(recursos.find(r => r["_type"] === "workspace")?.["name"] as unknown)
-        || "Colecci\u00F3n de Insomnia";
+        || textos.coleccionDe("Insomnia");
     const peticiones: ApiPeticion[] = [];
     let conPlantilla = 0;
     for (const r of recursos) {
         if (r["_type"] !== "request")
             continue;
-        const p = unaPeticion(r, rutaDe(r, porId, avisos));
+        const p = unaPeticion(r, rutaDe(r, porId, avisos, textos), textos);
         if (llevaPlantilla(r))
             conPlantilla++;
         peticiones.push(p);
@@ -45,7 +45,7 @@ export function leerInsomnia(texto: string): ResultadoImport {
     }
     return { ok: true, avisos, coleccion: { nombre, variables: variablesDe(recursos), peticiones } };
 }
-function rutaDe(r: Record<string, unknown>, porId: Map<string, Record<string, unknown>>, avisos: MsgConv[]): string[] {
+function rutaDe(r: Record<string, unknown>, porId: Map<string, Record<string, unknown>>, avisos: MsgConv[], textos: TextosApi): string[] {
     const ruta: string[] = [];
     const vistos = new Set<string>();
     let actual = texto1(r["parentId"]);
@@ -62,7 +62,7 @@ function rutaDe(r: Record<string, unknown>, porId: Map<string, Record<string, un
         if (padre["_type"] === "workspace")
             break;
         if (padre["_type"] === "request_group")
-            ruta.unshift(texto1(padre["name"]) || "(carpeta)");
+            ruta.unshift(texto1(padre["name"]) || textos.carpeta);
         actual = texto1(padre["parentId"]);
     }
     if (ciclo) {
@@ -70,10 +70,10 @@ function rutaDe(r: Record<string, unknown>, porId: Map<string, Record<string, un
     }
     return ruta;
 }
-function unaPeticion(r: Record<string, unknown>, carpeta: string[]): ApiPeticion {
+function unaPeticion(r: Record<string, unknown>, carpeta: string[], textos: TextosApi): ApiPeticion {
     const { base, query } = partirUrl(texto1(r["url"]));
     const p = peticionVacia({
-        nombre: texto1(r["name"]) || "(sin nombre)",
+        nombre: texto1(r["name"]) || textos.sinNombre,
         metodo: (texto1(r["method"]) || "GET").toUpperCase(),
         url: base,
         carpeta,
@@ -107,7 +107,7 @@ function leerCuerpo(b: unknown): ApiCuerpo {
         return { tipo: "form-data", campos: campos(b["params"]) };
     }
     if (mime === "application/graphql") {
-        return { tipo: "graphql", texto: texto1(b["text"]) };
+        return cuerpoGraphql(texto1(b["text"]));
     }
     const texto = texto1(b["text"]);
     if (!texto) {

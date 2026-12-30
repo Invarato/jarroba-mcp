@@ -1,4 +1,4 @@
-import { baseMinimaLagunas, ultimaBaseMinima } from "./pension-datos";
+import { baseMinimaLagunas, pensionMaximaDe, ultimaBaseMinima } from "./pension-datos";
 export interface SistemaCalculo {
     id: "nuevo" | "anterior";
     meses: number;
@@ -178,6 +178,13 @@ export interface SimulacionPension {
     meses: number | null;
     porcentaje: number | null;
     pension: number | null;
+    pensionSinTope: number | null;
+    maxima: {
+        anyo: number;
+        mensual: number;
+        supuesta: boolean;
+    } | null;
+    topada: boolean;
     supuestos: string[];
     ipcSupuesto: string | null;
     minimaSupuesta: {
@@ -242,6 +249,9 @@ export function simularPension(e: EscenarioPension): SimulacionPension {
     const porcentaje = meses !== null ? porcentajePorMeses(meses, Number(e.hechoCausante.slice(0, 4))) : null;
     const pend = new Set(e.pendientes ?? []);
     const rec = e.ipc.reconstruidos?.hasta;
+    const sinTope = porcentaje !== null ? (porcentaje ? Math.round(el.baseReguladora * porcentaje) / 100 : 0) : null;
+    const maxima = pensionMaximaDe(Number(e.hechoCausante.slice(0, 4)));
+    const topada = sinTope !== null && maxima !== null && sinTope > maxima.mensual;
     return {
         r,
         referencia: mesMas(e.hechoCausante, -25),
@@ -251,7 +261,10 @@ export function simularPension(e: EscenarioPension): SimulacionPension {
         mesesFuturos,
         meses,
         porcentaje,
-        pension: porcentaje !== null ? (porcentaje ? Math.round(el.baseReguladora * porcentaje) / 100 : 0) : null,
+        pension: topada ? maxima!.mensual : sinTope,
+        pensionSinTope: sinTope,
+        maxima,
+        topada,
         supuestos,
         ipcSupuesto: ipcSupuesto ? ultimoIpc : null,
         minimaSupuesta: minimaSupuesta && minima ? minima : null,

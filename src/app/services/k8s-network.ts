@@ -1,4 +1,4 @@
-import * as jsYaml from "js-yaml";
+import { leerYamlK8s } from "./k8s-yaml";
 export type Proto = "TCP" | "UDP" | "SCTP";
 export interface Rango {
     proto: Proto;
@@ -208,7 +208,7 @@ export function leer(texto: string): Modelo {
         if (!trozo.trim())
             continue;
         try {
-            pendientes.push(...jsYaml.loadAll(trozo));
+            pendientes.push(...leerYamlK8s(trozo));
         }
         catch (e) {
             m.errores.push(String((e as Error).message ?? e).split("\n")[0]);

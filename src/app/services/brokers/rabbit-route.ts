@@ -1,5 +1,5 @@
 export type ExchangeType = "direct" | "topic" | "fanout" | "headers";
-export type VersionRabbit = "4.0" | "4.3";
+export type VersionRabbit = "4.0" | "4.3" | "4.4";
 export const MAX_ALMOHADILLAS = 2;
 export type HeaderValue = string | number | boolean | null;
 export interface RabbitBinding {

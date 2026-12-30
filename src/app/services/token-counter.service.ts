@@ -19,9 +19,9 @@ export interface EncodingOption {
     contextWindow: number;
 }
 export const ENCODINGS: EncodingOption[] = [
-    { id: "o200k_base", label: "GPT-4o / o1", models: "GPT-4o, GPT-4o-mini, o1", contextWindow: 128000 },
+    { id: "o200k_base", label: "GPT-5 / GPT-4o", models: "GPT-5, GPT-4.1, GPT-4o, o1, o3, o4-mini", contextWindow: 128000 },
     { id: "cl100k_base", label: "GPT-4 / GPT-3.5", models: "GPT-4, GPT-3.5 Turbo, embeddings", contextWindow: 128000 },
-    { id: "p50k_base", label: "Codex / davinci-002", models: "Codex, text-davinci-002/003", contextWindow: 8000 },
+    { id: "p50k_base", label: "Codex / text-davinci-003", models: "Codex, text-davinci-002/003", contextWindow: 8000 },
     { id: "r50k_base", label: "GPT-3 / GPT-2", models: "davinci (GPT-3), GPT-2", contextWindow: 2048 },
 ];
 const LOADERS: Record<Encoding, () => Promise<{

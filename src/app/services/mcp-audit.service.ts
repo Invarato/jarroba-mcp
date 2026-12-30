@@ -12,9 +12,12 @@ export interface Hallazgo {
 }
 export interface ToolEntry {
     name: string;
+    title?: string;
     description?: string;
     inputSchema?: unknown;
+    outputSchema?: unknown;
     annotations?: Record<string, unknown>;
+    _meta?: unknown;
 }
 export interface InformeCatalogo {
     totalTools: number;
@@ -139,7 +142,8 @@ export async function auditarCatalogo(input: {
             }
         }
     }
-    for (const v of auditarCatalogoMcp(tools)) {
+    const deServidor = input.instructions?.trim() ? auditarCatalogoMcp([{ name: "instructions", description: input.instructions }]) : [];
+    for (const v of [...auditarCatalogoMcp(tools), ...deServidor]) {
         let gravedad: Gravedad = v.diagnostico.explotable ? "critico" : v.diagnostico.patas >= 2 ? "alto" : "aviso";
         if (v.codificado && gravedad === "aviso")
             gravedad = "alto";

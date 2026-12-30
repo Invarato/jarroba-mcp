@@ -50,7 +50,7 @@ export function leerGramatica(texto: string): Gramatica | ErrorGramatica {
             if (!alt)
                 return { error: "linea", linea: c.linea };
             const der = porPalabras ? alt.split(/\s+/) : [...alt];
-            const eps = der.length === 1 && /^(ε|eps)$/i.test(der[0]);
+            const eps = der.length === 1 && /^(ε|λ|eps)$/i.test(der[0]);
             const fnc = eps ? c.izq === inicial
                 : der.length === 1 ? !esVar.has(der[0])
                     : der.length === 2 && esVar.has(der[0]) && esVar.has(der[1]);
@@ -84,7 +84,7 @@ export interface ResultadoCYK {
 }
 export function trocearPalabra(w: string): string[] {
     const t = w.trim();
-    return !t ? [] : /\s/.test(t) ? t.split(/\s+/) : [...t];
+    return !t || t === "\u03B5" || t === "\u03BB" ? [] : /\s/.test(t) ? t.split(/\s+/) : [...t];
 }
 export function cyk(g: Gramatica, palabra: readonly string[]): ResultadoCYK | null {
     const n = palabra.length;

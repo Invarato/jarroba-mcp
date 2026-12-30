@@ -22,8 +22,13 @@ const DF_EN: Record<ReglaAvisoDf, (d: Datos, linea: number) => AvisoEn> = {
         howItBreaks: "Docker invalidates a layer and EVERY layer after it. Since this `COPY` changes every time you touch a line of code, the dependency install is repeated in full on every build, even when the dependencies did not change. It is the most common cause of \"my Docker build takes forever\".",
         fix: `Copy only the manifest first (\`COPY ${s(d, "manifiesto")} ./\`), then the \`RUN\` that installs, and AFTER that the \`COPY\` of the rest. The install is then redone only when the manifest changes.`,
     }),
+    "copia-comodin-vacio": d => ({
+        what: `\`${s(d, "instruccion")}\`: the wildcard does not match any file in the context.`,
+        howItBreaks: "Docker with BuildKit (the current builder) does not fail: it goes on without copying anything, and the error shows up later, when the missing file is used. The legacy builder does abort. This is normal if a previous step (building the .jar) generates the file and has not run yet.",
+        fix: "Check that the file exists before building the image and that the .dockerignore does not exclude it.",
+    }),
     "copia-sin-origen": d => ({
-        what: `\`${s(d, "instruccion")}\` does not bring any file from the context.`,
+        what: `\`${s(d, "instruccion")}\`: \`${s(d, "falta")}\` is not in the context.`,
         howItBreaks: "Docker aborts with \"no source files were specified\" or \"file not found\". It usually happens when the file exists on your disk but the `.dockerignore` leaves it out of the context \u2014 so the error does not match what you see in the folder.",
         fix: "Check the path and look at the .dockerignore: a rule may be excluding it from the context.",
     }),

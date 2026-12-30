@@ -1,3 +1,3 @@
-declare module "recheck/lib/browser.js" {
+declare module "recheck/lib/browser" {
     export { check, checkSync } from "recheck";
 }

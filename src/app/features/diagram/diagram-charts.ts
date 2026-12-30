@@ -1,4 +1,5 @@
 import { TextRun, dashArrayFor } from "./diagram-shapes";
+import { limpiaValores, num, svg, TrozoSvg, uneSvg } from "../../shared/svg-valores";
 export type ChartType = "bar" | "barh" | "pie" | "donut" | "line" | "area" | "scatter" | "quadrant" | "radar" | "gauge" | "voronoi" | "sankey" | "boxplot" | "heatmap" | "treemap";
 export const CHART_TYPES: ChartType[] = ["bar", "barh", "pie", "donut", "line", "area", "scatter", "quadrant", "radar", "gauge", "voronoi", "sankey", "boxplot", "heatmap", "treemap"];
 const _chartTypesExhaustive: Record<ChartType, true> = { bar: true, barh: true, pie: true, donut: true, line: true, area: true, scatter: true, quadrant: true, radar: true, gauge: true, voronoi: true, sankey: true, boxplot: true, heatmap: true, treemap: true };
@@ -354,38 +355,39 @@ type Plot = {
     w: number;
     h: number;
 };
-export function chartSvg(spec: ChartSpec, w: number, h: number): string {
-    const e = (s: unknown) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+export function chartSvg(spec: ChartSpec, w: number, h: number): string { return chartTrozo(spec, w, h).toString(); }
+export function chartTrozo(sucio: ChartSpec, ancho: number, alto: number): TrozoSvg {
+    const spec = limpiaValores(sucio), w = num(ancho, 100), h = num(alto, 60);
     const st = (pr: {
         stroke?: string;
         sw?: number;
-    }) => pr.stroke ? `stroke="${pr.stroke}" stroke-width="${pr.sw ?? 1}"` : "";
-    const op = (o?: number) => o != null ? `opacity="${o}"` : "";
-    const out: string[] = [];
+    }) => pr.stroke ? svg `stroke="${pr.stroke}" stroke-width="${pr.sw ?? 1}"` : "";
+    const op = (o?: number) => o != null ? svg `opacity="${o}"` : "";
+    const out: TrozoSvg[] = [];
     for (const pr of chartPrims(spec, w, h)) {
         if (pr.t === "rect")
-            out.push(`<rect x="${pr.x}" y="${pr.y}" width="${pr.w}" height="${pr.h}" ${pr.rx ? `rx="${pr.rx}"` : ""} fill="${pr.fill ?? "none"}" ${st(pr)} ${pr.dash ? `stroke-dasharray="${pr.dash.join(" ")}"` : ""} ${op(pr.opacity)}/>`);
+            out.push(svg `<rect x="${pr.x}" y="${pr.y}" width="${pr.w}" height="${pr.h}" ${pr.rx ? svg `rx="${pr.rx}"` : ""} fill="${pr.fill ?? "none"}" ${st(pr)} ${pr.dash ? svg `stroke-dasharray="${pr.dash.join(" ")}"` : ""} ${op(pr.opacity)}/>`);
         else if (pr.t === "poly") {
             const ps: string[] = [];
             for (let i = 0; i + 1 < pr.pts.length; i += 2)
                 ps.push(`${pr.pts[i].toFixed(1)},${pr.pts[i + 1].toFixed(1)}`);
-            out.push(`<${pr.closed ? "polygon" : "polyline"} points="${ps.join(" ")}" fill="${pr.fill ?? "none"}" ${st(pr)} ${pr.dash ? `stroke-dasharray="${pr.dash.join(" ")}"` : ""} ${op(pr.opacity)} stroke-linejoin="round"/>`);
+            out.push(svg `<${pr.closed ? "polygon" : "polyline"} points="${ps.join(" ")}" fill="${pr.fill ?? "none"}" ${st(pr)} ${pr.dash ? svg `stroke-dasharray="${pr.dash.join(" ")}"` : ""} ${op(pr.opacity)} stroke-linejoin="round"/>`);
         }
         else if (pr.t === "circle")
-            out.push(`<circle cx="${pr.x}" cy="${pr.y}" r="${pr.r}" fill="${pr.fill ?? "none"}" ${st(pr)} ${op(pr.opacity)}/>`);
+            out.push(svg `<circle cx="${pr.x}" cy="${pr.y}" r="${pr.r}" fill="${pr.fill ?? "none"}" ${st(pr)} ${op(pr.opacity)}/>`);
         else if (pr.t === "wedge")
-            out.push(`<path d="${wedgePath(pr.cx, pr.cy, pr.r, pr.a0, pr.a1)}" fill="${pr.fill ?? "none"}" ${st(pr)}/>`);
+            out.push(svg `<path d="${wedgePath(pr.cx, pr.cy, pr.r, pr.a0, pr.a1)}" fill="${pr.fill ?? "none"}" ${st(pr)}/>`);
         else {
             const anchor = pr.align === "center" ? "middle" : pr.align === "right" ? "end" : "start";
             const tx = pr.align === "center" ? pr.x + (pr.w ?? 0) / 2 : pr.align === "right" ? pr.x + (pr.w ?? 0) : pr.x;
-            const rot = pr.rot ? ` transform="rotate(${pr.rot} ${(pr.x + (pr.w ?? 0) / 2).toFixed(1)} ${(pr.y + (pr.size ?? 10) / 2).toFixed(1)})"` : "";
-            const ff = pr.font ? ` font-family="${e(pr.font)}"` : "";
-            const it = pr.italic ? ` font-style="italic"` : "";
-            const body = pr.runs && pr.runs.length ? pr.runs.map(r => `<tspan${r.b ? " font-weight=\"bold\"" : ""}${r.i ? " font-style=\"italic\"" : ""}${r.c ? ` fill="${r.c}"` : ""}>${e(r.t)}</tspan>`).join("") : e(pr.s);
-            out.push(`<text x="${tx.toFixed(1)}" y="${(pr.y + (pr.size ?? 10) * 0.9).toFixed(1)}" font-size="${pr.size ?? 10}" fill="${pr.fill ?? "#000"}" text-anchor="${anchor}"${rot}${ff}${it} ${pr.bold ? "font-weight=\"bold\"" : ""}>${body}</text>`);
+            const rot = pr.rot ? svg ` transform="rotate(${pr.rot} ${(pr.x + (pr.w ?? 0) / 2).toFixed(1)} ${(pr.y + (pr.size ?? 10) / 2).toFixed(1)})"` : "";
+            const ff = pr.font ? svg ` font-family="${pr.font}"` : "";
+            const it = pr.italic ? svg ` font-style="italic"` : "";
+            const body = pr.runs && pr.runs.length ? pr.runs.map(r => svg `<tspan${r.b ? svg ` font-weight="bold"` : ""}${r.i ? svg ` font-style="italic"` : ""}${r.c ? svg ` fill="${r.c}"` : ""}>${r.t}</tspan>`) : pr.s;
+            out.push(svg `<text x="${tx.toFixed(1)}" y="${(pr.y + (pr.size ?? 10) * 0.9).toFixed(1)}" font-size="${pr.size ?? 10}" fill="${pr.fill ?? "#000"}" text-anchor="${anchor}"${rot}${ff}${it} ${pr.bold ? svg `font-weight="bold"` : ""}>${body}</text>`);
         }
     }
-    return out.join("");
+    return uneSvg(out);
 }
 function wedgePath(cx: number, cy: number, r: number, a0: number, a1: number): string {
     const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0), x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);

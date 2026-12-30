@@ -1,5 +1,5 @@
 import { diaDe, isoDe } from "../../shared/dias";
-import { Factura, dias } from "./facturas";
+import { Factura, dias, pendienteEn, restoDePagoParcial } from "./facturas";
 export interface TramoTipo {
     desde: string;
     tipo: number;
@@ -83,13 +83,13 @@ export function loteDemora(facturas: Factura[], corte: string, datos: DatosDemor
     for (const f of facturas) {
         if (f.tipo !== "emitida" || f.fecha > corte)
             continue;
-        const pagada = !!f.pago && f.pago <= corte;
+        const pagada = !!f.pago && f.pago <= corte && !restoDePagoParcial(f);
         if (pagada && !o.incluirPagadas)
             continue;
         const hasta = pagada ? f.pago! : corte;
         if (dias(f.vencimiento, hasta) <= 0)
             continue;
-        const base = pagada ? f.importe : (f.pendiente ?? f.importe);
+        const base = pagada ? f.importe : pendienteEn(f, corte);
         if (base <= 0)
             continue;
         const interes = interesDemora(base, f.vencimiento, hasta, datos);

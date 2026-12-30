@@ -81,7 +81,13 @@ export class ChmodService {
         return `${sp.setuid ? "1" : "0"}${sp.setgid ? "1" : "0"}${sp.sticky ? "1" : "0"} ${base}`;
     }
     toSymbolicAssignRecursivo(s: ChmodState): string {
-        return this.toSymbolicAssign(s).replace(/x/g, "X");
+        const conPaso = (b: ChmodBit): ChmodBit => ({ ...b, execute: b.execute || b.read || b.write });
+        return this.toSymbolicAssign({
+            ...s,
+            owner: conPaso(s.owner),
+            group: conPaso(s.group),
+            others: conPaso(s.others),
+        }).replace(/x/g, "X");
     }
     avisos(s: ChmodState): ChmodAviso[] {
         const sp = s.special ?? NO_SPECIAL;

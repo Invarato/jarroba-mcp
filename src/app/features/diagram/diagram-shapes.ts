@@ -356,11 +356,11 @@ export const LINE_DASHES: Record<string, number[]> = {
 export function parseDashPattern(s?: string): number[] | null {
     if (!s)
         return null;
-    const n = s.trim().split(/[\s,]+/).map(Number).filter(x => x > 0 && isFinite(x));
+    const n = String(s).trim().split(/[\s,]+/).map(Number).filter(x => x > 0 && isFinite(x));
     return n.length ? n : null;
 }
 export function dashArrayFor(style: string | undefined, customPattern?: string): number[] {
-    return parseDashPattern(customPattern) ?? LINE_DASHES[style ?? "solid"] ?? [];
+    return parseDashPattern(customPattern) ?? (Object.hasOwn(LINE_DASHES, style ?? "solid") ? LINE_DASHES[style ?? "solid"] : []);
 }
 export const BORDER_WIDTHS = [1, 2, 3, 4, 6];
 export interface PathPt {
@@ -708,7 +708,7 @@ export function cornerRadii(preset: CornerPreset, w: number, h: number): number[
         diag: [r, 0, r, 0],
         three: [r, r, r, 0],
     };
-    return m[preset];
+    return Object.hasOwn(m, preset) ? m[preset] : m.none;
 }
 export function shapeRadii(kind: ShapeKind, w: number, h: number, corners?: CornerPreset, radii?: number[]): [
     number,

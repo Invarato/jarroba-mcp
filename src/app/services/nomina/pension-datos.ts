@@ -27,7 +27,7 @@ const ANTERIORES: {
 export function baseMinimaLagunas(mes: string): number | null {
     if (mes >= "2013-01") {
         const p = cotizacionPara(`${mes}-15`);
-        return p ? Math.min(...p.basesMinimas) : null;
+        return p?.basesMinimas ? Math.min(...p.basesMinimas) : null;
     }
     const fila = ANTERIORES.filter((f) => f.desde <= mes).at(-1);
     return fila ? Math.round(fila.base * 100) / 100 : null;
@@ -38,9 +38,30 @@ export function ultimaBaseMinima(): {
 } | null {
     for (let a = new Date().getFullYear() + 1; a >= 2013; a--) {
         const p = cotizacionPara(`${a}-12-15`);
-        if (p)
+        if (p?.basesMinimas)
             return { mes: p.hasta.slice(0, 7), base: Math.min(...p.basesMinimas) };
     }
     return null;
 }
 export const BRECHA_GENERO = { anyo: 2025, porcentaje: 26.18, fuente: "https://www.lamoncloa.gob.es/serviciosdeprensa/notasprensa/inclusion/paginas/2025/251125-paga-extraordinaria-pensionistas.aspx" } as const;
+export const PENSION_MAXIMA: readonly {
+    anyo: number;
+    mensual: number;
+    anual: number;
+    norma: string;
+    boe: string;
+}[] = [
+    { anyo: 2026, mensual: 3359.6, anual: 47034.4, norma: "RDL 3/2026, art. 1", boe: "BOE-A-2026-2548" },
+    { anyo: 2027, mensual: 3481, anual: 48734, norma: "RDL 46/2026, art. 1", boe: "BOE-A-2026-26373" },
+];
+export function pensionMaximaDe(anyo: number): {
+    anyo: number;
+    mensual: number;
+    supuesta: boolean;
+} | null {
+    const ultima = PENSION_MAXIMA.at(-1)!;
+    if (anyo > ultima.anyo)
+        return { anyo: ultima.anyo, mensual: ultima.mensual, supuesta: true };
+    const fila = PENSION_MAXIMA.find((f) => f.anyo === anyo);
+    return fila ? { anyo, mensual: fila.mensual, supuesta: false } : null;
+}

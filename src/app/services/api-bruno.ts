@@ -1,4 +1,4 @@
-import { ApiAuth, ApiCampo, ApiColeccion, ApiCuerpo, ApiPeticion, ResultadoImport, TipoCuerpo, campo, cuerpoVacio, authVacia, peticionVacia, partirUrl, unirUrl, msg, MsgConv, } from "./api-ir";
+import { ApiAuth, ApiCampo, ApiColeccion, ApiCuerpo, ApiPeticion, ResultadoImport, TipoCuerpo, campo, cuerpoVacio, authVacia, peticionVacia, partirUrl, unirUrl, msg, MsgConv, TEXTOS_ES, TextosApi, comoSeEnvia, } from "./api-ir";
 const METODOS = ["get", "post", "put", "delete", "patch", "head", "options", "trace"];
 export interface FicheroBru {
     ruta: string;
@@ -7,14 +7,14 @@ export interface FicheroBru {
 export function esBru(texto: string): boolean {
     return /^\s*meta\s*\{/m.test(texto) && METODOS.some(m => new RegExp(`^\\s*${m}\\s*\\{`, "m").test(texto));
 }
-export function leerBru(texto: string, ruta: string[] = []): ApiPeticion | null {
+export function leerBru(texto: string, ruta: string[] = [], textos: TextosApi = TEXTOS_ES): ApiPeticion | null {
     const bloques = partirBloques(texto);
     const meta = paresDe(bloques.get("meta") ?? "");
     const metodo = METODOS.find(m => bloques.has(m));
     if (!metodo)
         return null;
     const p = peticionVacia({
-        nombre: meta["name"] || "(sin nombre)",
+        nombre: meta["name"] || textos.sinNombre,
         metodo: metodo.toUpperCase(),
         carpeta: ruta,
     });
@@ -31,10 +31,10 @@ export function leerBru(texto: string, ruta: string[] = []): ApiPeticion | null 
         p.docs = docs.trim();
     return p;
 }
-export function leerColeccionBru(ficheros: FicheroBru[]): ResultadoImport {
+export function leerColeccionBru(ficheros: FicheroBru[], textos: TextosApi = TEXTOS_ES): ResultadoImport {
     const avisos: MsgConv[] = [];
     const peticiones: ApiPeticion[] = [];
-    let nombre = "Colecci\u00F3n de Bruno";
+    let nombre = textos.coleccionDe("Bruno");
     let variables: ApiCampo[] = [];
     for (const f of ficheros) {
         const tramos = f.ruta.split("/").filter(Boolean);
@@ -52,7 +52,7 @@ export function leerColeccionBru(ficheros: FicheroBru[]): ResultadoImport {
         }
         if (hoja === "folder.bru")
             continue;
-        const p = leerBru(f.contenido, tramos);
+        const p = leerBru(f.contenido, tramos, textos);
         if (!p) {
             avisos.push(msg("bruno-no-reconocido", { ruta: f.ruta }));
             continue;
@@ -131,8 +131,10 @@ function leerCuerpo(bloques: Map<string, string>): ApiCuerpo {
     };
     for (const [sufijo, tipo] of Object.entries(mapa)) {
         const b = bloques.get(`body:${sufijo}`);
-        if (b !== undefined && b.trim())
-            return { tipo, texto: desangrar(b) };
+        if (b === undefined || !b.trim())
+            continue;
+        const vars = tipo === "graphql" ? desangrar(bloques.get("body:graphql:vars") ?? "") : "";
+        return { tipo, texto: desangrar(b), ...(vars.trim() ? { variables: vars } : {}) };
     }
     const fu = bloques.get("body:form-urlencoded");
     if (fu !== undefined)
@@ -199,7 +201,8 @@ export function escribirColeccionBru(c: ApiColeccion): FicheroBru[] {
     }
     return out;
 }
-export function escribirBru(p: ApiPeticion, seq = 1): string {
+export function escribirBru(peticion: ApiPeticion, seq = 1): string {
+    const p = peticion.cuerpo.operacion ? comoSeEnvia(peticion) : peticion;
     const partes: string[] = [];
     partes.push(bloque("meta", [`name: ${p.nombre}`, "type: http", `seq: ${seq}`]));
     const metodo = p.metodo.toLowerCase();
@@ -229,6 +232,8 @@ export function escribirBru(p: ApiPeticion, seq = 1): string {
     else if (c.texto) {
         const sufijo = c.tipo === "json" ? "json" : c.tipo === "xml" ? "xml" : c.tipo === "graphql" ? "graphql" : "text";
         partes.push(bloqueLiteral(`body:${sufijo}`, c.texto));
+        if (c.tipo === "graphql" && c.variables)
+            partes.push(bloqueLiteral("body:graphql:vars", c.variables));
     }
     if (p.docs)
         partes.push(bloqueLiteral("docs", p.docs));

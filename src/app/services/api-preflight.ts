@@ -20,7 +20,7 @@ export interface MotivoPreflight {
 const BYTES_NO_SEGUROS = /[\u0000-\u0008\u000A-\u001F"()<>?@[\\\]{}:\u007F]/;
 const SOLO_IDIOMA = /^[0-9A-Za-z *,\-.;=]*$/;
 const MAX_VALOR_SIMPLE = 128;
-const RANGO_SIMPLE = /^bytes=(?:\d+-\d*|-\d+)$/;
+const RANGO_SIMPLE = /^bytes=\d+-\d*$/;
 export function valorSacaDeSimple(nombre: string, valor: string): string | null {
     const n = nombre.trim().toLowerCase();
     if (valor.length > MAX_VALOR_SIMPLE) {

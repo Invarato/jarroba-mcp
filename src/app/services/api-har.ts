@@ -1,4 +1,4 @@
-import { ApiCampo, ApiColeccion, ApiCuerpo, ApiPeticion, ResultadoImport, campo, cuerpoVacio, authVacia, peticionVacia, partirUrl, msg, MsgConv, } from "./api-ir";
+import { ApiCampo, ApiColeccion, ApiCuerpo, ApiPeticion, ResultadoImport, campo, cuerpoVacio, authVacia, peticionVacia, partirUrl, msg, MsgConv, TEXTOS_ES, TextosApi, } from "./api-ir";
 export function esHar(x: unknown): boolean {
     if (!esObj(x))
         return false;
@@ -6,6 +6,7 @@ export function esHar(x: unknown): boolean {
     return esObj(log) && Array.isArray(log["entries"]);
 }
 export interface OpcionesHar {
+    textos?: TextosApi;
     soloApi?: boolean;
     sinCache?: boolean;
 }
@@ -22,6 +23,7 @@ export function leerHar(texto: string, op: OpcionesHar = {}): ResultadoImport {
     }
     if (!esHar(raiz))
         return { ok: false, error: msg("har-sin-entries") };
+    const textos = op.textos ?? TEXTOS_ES;
     const soloApi = op.soloApi ?? true;
     const sinCache = op.sinCache ?? false;
     const log = (raiz as Record<string, unknown>)["log"] as Record<string, unknown>;
@@ -42,7 +44,7 @@ export function leerHar(texto: string, op: OpcionesHar = {}): ResultadoImport {
             descartadas++;
             continue;
         }
-        peticiones.push(unaPeticion(req, e));
+        peticiones.push(unaPeticion(req, e, textos));
     }
     if (descartadas) {
         avisos.push(msg("har-recursos", { n: descartadas }));
@@ -53,7 +55,7 @@ export function leerHar(texto: string, op: OpcionesHar = {}): ResultadoImport {
     if (!peticiones.length) {
         return { ok: false, error: descartadas ? msg("har-solo-recursos", { n: descartadas }) : msg("har-sin-peticiones") };
     }
-    return { ok: true, avisos, coleccion: { nombre: nombreDe(log), variables: [], peticiones } };
+    return { ok: true, avisos, coleccion: { nombre: nombreDe(log, textos), variables: [], peticiones } };
 }
 function servidoDeCache(e: Record<string, unknown>): boolean {
     const res = e["response"];
@@ -74,7 +76,7 @@ function esRuido(e: Record<string, unknown>, req: Record<string, unknown>): bool
         return true;
     return false;
 }
-function unaPeticion(req: Record<string, unknown>, e: Record<string, unknown>): ApiPeticion {
+function unaPeticion(req: Record<string, unknown>, e: Record<string, unknown>, textos: TextosApi): ApiPeticion {
     const urlCruda = txt(req["url"]);
     const { base, query } = partirUrl(urlCruda);
     const p = peticionVacia({
@@ -88,7 +90,7 @@ function unaPeticion(req: Record<string, unknown>, e: Record<string, unknown>): 
     if (esObj(res)) {
         const st = num(res["status"]);
         if (st)
-            p.docs = `Respondió ${st} ${txt(res["statusText"])}`.trim();
+            p.docs = textos.respondio(`${st} ${txt(res["statusText"])}`.trim());
     }
     p.nombre = `${p.metodo} ${ultimoTramo(base)}`;
     return p;
@@ -131,14 +133,14 @@ function leerCuerpo(pd: unknown): ApiCuerpo {
         return { tipo: "urlencoded", campos: partirUrl(`?${t}`).query };
     return { tipo: "texto", texto: t };
 }
-function nombreDe(log: Record<string, unknown>): string {
+function nombreDe(log: Record<string, unknown>, textos: TextosApi): string {
     const pages = log["pages"];
     if (Array.isArray(pages) && esObj(pages[0])) {
         const t = txt(pages[0]["title"]);
         if (t)
             return `HAR · ${t}`;
     }
-    return "Importado de HAR";
+    return textos.importadoDe("HAR");
 }
 function ultimoTramo(url: string): string {
     const sin = url.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "");

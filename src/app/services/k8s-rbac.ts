@@ -1,4 +1,4 @@
-import * as jsYaml from "js-yaml";
+import { leerYamlK8s } from "./k8s-yaml";
 import { Modelo, Carga, HallazgoK8s } from "./k8s-network";
 import { importarK8sRbacYaml, principalK8s } from "./accesos-import";
 import { crearMundoK8s, MundoK8s } from "./accesos-k8s";
@@ -22,7 +22,7 @@ function automountDeServiceAccounts(texto: string): Map<string, boolean> {
     for (const trozo of texto.split(/^---[ \t]*$/m)) {
         let docs: unknown[] = [];
         try {
-            docs = jsYaml.loadAll(trozo);
+            docs = leerYamlK8s(trozo);
         }
         catch {
             continue;

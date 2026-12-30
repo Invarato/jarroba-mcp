@@ -6,6 +6,17 @@ export function renderJtdSvg(text: string): {
     svg?: string;
     error?: string;
 } {
+    try {
+        return dibuja(text);
+    }
+    catch {
+        return { error: "invalid" };
+    }
+}
+function dibuja(text: string): {
+    svg?: string;
+    error?: string;
+} {
     const { result, error } = importJtd(text);
     if (!result)
         return { error: error ?? "invalid" };

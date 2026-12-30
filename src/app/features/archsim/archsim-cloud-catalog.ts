@@ -17,9 +17,9 @@ export interface CloudTech {
     note?: string;
     docUrl?: string;
 }
-const PRICED = "2026-08";
+const PRICED = "2026-11";
 export const AVG_RESP_BYTES = 60000;
-export const FX_FROM = { capture: "2026-11-07.json", date: "2026-11-06", usdPerEur: 1.1165 } as const;
+export const FX_FROM = { capture: "2026-12-19.json", date: "2026-12-18", usdPerEur: 1.0704 } as const;
 export const FX: Record<Currency, {
     rate: number;
     symbol: string;
@@ -54,38 +54,38 @@ export const CLOUD_TECHS: CloudTech[] = [
     t("aws-apigw", "aws", "managed", ["gateway"], "API Gateway (HTTP)", { capacity: 10000, latency: 3 }, reg({ perMillionReq: 1 })),
     t("azure-apim", "azure", "managed", ["gateway"], "API Management (Consumo)", { capacity: 8000, latency: 4 }, reg({ perMillionReq: 3.5 })),
     t("gcp-apigw", "gcp", "managed", ["gateway"], "API Gateway / Apigee", { capacity: 10000, latency: 4 }, reg({ perMillionReq: 3 })),
-    t("aws-alb", "aws", "managed", ["lb"], "Application Load Balancer", { capacity: 20000, latency: 2 }, reg({ fixedHr: 0.0225, perGbOut: 0.008 })),
-    t("azure-appgw", "azure", "managed", ["lb"], "Application Gateway (v2)", { capacity: 20000, latency: 2 }, reg({ fixedHr: 0.246, perGbOut: 0.008 })),
+    t("aws-alb", "aws", "managed", ["lb"], "Application Load Balancer", { capacity: 20000, latency: 2 }, reg({ fixedHr: 0.0225, perGbOut: 0.008 }), "La LCU se cobra por hora ($0,008); 1 LCU \u2248 1 GB procesado por hora, de ah\u00ED el coste por GB."),
+    t("azure-appgw", "azure", "managed", ["lb"], "Application Gateway (v2)", { capacity: 20000, latency: 2 }, reg({ fixedHr: 0.2, perGbOut: 0.008 }), "Standard v2: $0,20/h fijo + $0,008/h por unidad de capacidad (\u2248 por GB/h)."),
     t("gcp-clb", "gcp", "managed", ["lb"], "Cloud Load Balancing", { capacity: 25000, latency: 2 }, reg({ fixedHr: 0.025, perGbOut: 0.008 })),
     t("aws-cf", "aws", "managed", ["cdn"], "CloudFront", { capacity: 50000, latency: 5 }, reg({ perGbOut: 0.085 })),
-    t("azure-fd", "azure", "managed", ["cdn"], "Front Door / CDN", { capacity: 50000, latency: 5 }, reg({ perGbOut: 0.081, perMillionReq: 0.6 })),
+    t("azure-fd", "azure", "managed", ["cdn"], "Front Door / CDN", { capacity: 50000, latency: 5 }, reg({ perGbOut: 0.083, perMillionReq: 0.9, fixedHr: 0.048 }), "Standard: $35/mes de cuota base (\u2248 $0,048/h), salida $0,083/GB y peticiones $0,90/M."),
     t("gcp-cdn", "gcp", "managed", ["cdn"], "Cloud CDN", { capacity: 50000, latency: 5 }, reg({ perGbOut: 0.08 })),
     t("aws-fargate", "aws", "managed", ["service", "worker"], "ECS Fargate", { capacity: 300, latency: 20 }, reg({ fixedHr: 0.049 })),
-    t("azure-aca", "azure", "managed", ["service", "worker"], "Container Apps", { capacity: 300, latency: 20 }, reg({ fixedHr: 0.043 })),
+    t("azure-aca", "azure", "managed", ["service", "worker"], "Container Apps", { capacity: 300, latency: 20 }, reg({ fixedHr: 0.054 }), "0,5 vCPU + 1 GiB activos: $0,000024/vCPU-s + $0,000003/GiB-s."),
     t("gcp-run", "gcp", "managed", ["service", "worker"], "Cloud Run", { capacity: 400, latency: 18, coldStartMs: 600 }, reg({ perMillionReq: 0.4, fixedHr: 0.006 })),
     t("aws-lambda", "aws", "managed", ["worker"], "Lambda", { capacity: 500, latency: 30, coldStartMs: 400 }, reg({ perMillionReq: 0.2 })),
     t("azure-func", "azure", "managed", ["worker"], "Functions (consumo)", { capacity: 500, latency: 30, coldStartMs: 900 }, reg({ perMillionReq: 0.2 })),
     t("aws-sqs", "aws", "managed", ["queue"], "SQS", { capacity: 30000, latency: 1 }, reg({ perMillionReq: 0.4 })),
     t("azure-sb", "azure", "managed", ["queue"], "Service Bus", { capacity: 20000, latency: 1 }, reg({ fixedHr: 0.0135, perMillionReq: 0.8 })),
-    t("gcp-pubsub-q", "gcp", "managed", ["queue"], "Pub/Sub (pull)", { capacity: 30000, latency: 1 }, reg({ perMillionReq: 0.4 })),
+    t("gcp-pubsub-q", "gcp", "managed", ["queue"], "Pub/Sub (pull)", { capacity: 30000, latency: 1 }, reg({ perMillionReq: 0.07 }), "$40 por TiB; con mensajes de 1 KB, publicar y entregar una vez \u2248 $0,07 por mill\u00F3n."),
     t("aws-sns", "aws", "managed", ["pubsub"], "SNS / EventBridge", { capacity: 30000, latency: 1 }, reg({ perMillionReq: 0.5 })),
     t("azure-egrid", "azure", "managed", ["pubsub"], "Event Grid", { capacity: 30000, latency: 1 }, reg({ perMillionReq: 0.6 })),
-    t("gcp-pubsub", "gcp", "managed", ["pubsub"], "Pub/Sub (temas)", { capacity: 30000, latency: 1 }, reg({ perMillionReq: 0.4 })),
-    t("aws-elasticache", "aws", "managed", ["cache"], "ElastiCache (Redis)", { capacity: 12000, latency: 1 }, reg({ fixedHr: 0.068 })),
+    t("gcp-pubsub", "gcp", "managed", ["pubsub"], "Pub/Sub (temas)", { capacity: 30000, latency: 1 }, reg({ perMillionReq: 0.07 }), "$40 por TiB; con mensajes de 1 KB, publicar y entregar una vez \u2248 $0,07 por mill\u00F3n."),
+    t("aws-elasticache", "aws", "managed", ["cache"], "ElastiCache (Redis)", { capacity: 12000, latency: 1 }, reg({ fixedHr: 0.068 }), "cache.t3.medium."),
     t("azure-redis", "azure", "managed", ["cache"], "Cache for Redis", { capacity: 10000, latency: 1 }, reg({ fixedHr: 0.055 })),
-    t("gcp-memstore", "gcp", "managed", ["cache"], "Memorystore", { capacity: 12000, latency: 1 }, reg({ fixedHr: 0.049 })),
-    t("aws-rds", "aws", "managed", ["db"], "RDS / Aurora", { capacity: 500, latency: 12 }, reg({ fixedHr: 0.12 })),
-    t("azure-sql", "azure", "managed", ["db"], "Azure SQL / Postgres", { capacity: 500, latency: 12 }, reg({ fixedHr: 0.12 })),
+    t("gcp-memstore", "gcp", "managed", ["cache"], "Memorystore", { capacity: 12000, latency: 1 }, reg({ fixedHr: 0.049 }), "Valor de 2026-08: en 2026-11 la p\u00E1gina oficial de Memorystore for Redis daba 404 y no se pudo contrastar."),
+    t("aws-rds", "aws", "managed", ["db"], "RDS / Aurora", { capacity: 500, latency: 12 }, reg({ fixedHr: 0.065 }), "PostgreSQL db.t4g.medium Single-AZ; el disco aparte."),
+    t("azure-sql", "azure", "managed", ["db"], "Azure SQL / Postgres", { capacity: 500, latency: 12 }, reg({ fixedHr: 0.068 }), "PostgreSQL Flexible, Burstable B2s; el disco aparte."),
     t("gcp-sql", "gcp", "managed", ["db"], "Cloud SQL / AlloyDB", { capacity: 500, latency: 12 }, reg({ fixedHr: 0.11 })),
-    t("aws-dynamo", "aws", "managed", ["nosql"], "DynamoDB (on-demand)", { capacity: 4000, latency: 6 }, reg({ perMillionReq: 0.5 })),
-    t("azure-cosmos", "azure", "managed", ["nosql"], "Cosmos DB", { capacity: 4000, latency: 6 }, reg({ perMillionReq: 0.6, fixedHr: 0.032 })),
-    t("gcp-firestore", "gcp", "managed", ["nosql"], "Firestore / Bigtable", { capacity: 4000, latency: 6 }, reg({ perMillionReq: 0.7 }), "Firestore: $0.06/100k lecturas, $0.18/100k escrituras (blend)."),
+    t("aws-dynamo", "aws", "managed", ["nosql"], "DynamoDB (on-demand)", { capacity: 4000, latency: 6 }, reg({ perMillionReq: 0.25 }), "On-demand: $0,125/M lecturas y $0,625/M escrituras; mezcla con 75 % de lecturas."),
+    t("azure-cosmos", "azure", "managed", ["nosql"], "Cosmos DB", { capacity: 4000, latency: 6 }, reg({ perMillionReq: 0.5 }), "Serverless: $0,25 por mill\u00F3n de RU, ~2 RU por petici\u00F3n. Provisionado: $0,008/h por 100 RU/s (m\u00EDnimo 400)."),
+    t("gcp-firestore", "gcp", "managed", ["nosql"], "Firestore / Bigtable", { capacity: 4000, latency: 6 }, reg({ perMillionReq: 0.45 }), "Firestore Standard (us-central1): $0,03/100k lecturas, $0,09/100k escrituras; mezcla con 75 % de lecturas."),
     t("aws-s3", "aws", "managed", ["objstore"], "S3", { capacity: 6000, latency: 25 }, reg({ perMillionReq: 0.4, perGbOut: 0.09 })),
-    t("azure-blob", "azure", "managed", ["objstore"], "Blob Storage", { capacity: 6000, latency: 25 }, reg({ perMillionReq: 0.44, perGbOut: 0.087 })),
+    t("azure-blob", "azure", "managed", ["objstore"], "Blob Storage", { capacity: 6000, latency: 25 }, reg({ perMillionReq: 0.4, perGbOut: 0.087 })),
     t("gcp-gcs", "gcp", "managed", ["objstore"], "Cloud Storage", { capacity: 6000, latency: 25 }, reg({ perMillionReq: 0.4, perGbOut: 0.12 })),
-    t("aws-opensearch", "aws", "managed", ["search"], "OpenSearch Service", { capacity: 2000, latency: 18 }, reg({ fixedHr: 0.14 })),
+    t("aws-opensearch", "aws", "managed", ["search"], "OpenSearch Service", { capacity: 2000, latency: 18 }, reg({ fixedHr: 0.128 }), "m6g.large.search."),
     t("azure-search", "azure", "managed", ["search"], "Azure AI Search", { capacity: 2000, latency: 18 }, reg({ fixedHr: 0.101 })),
-    t("gcp-vertex-search", "gcp", "managed", ["search"], "Vertex AI Search", { capacity: 2000, latency: 18 }, reg({ perMillionReq: 2000 }), "B\u00FAsqueda gestionada POR CONSULTA ($1,5\u20136 por 1.000, edici\u00F3n est\u00E1ndar). Muy cara a alto QPS: para b\u00FAsqueda intensiva sale mejor un cl\u00FAster propio (OpenSearch/Elastic)."),
+    t("gcp-vertex-search", "gcp", "managed", ["search"], "Agent Search (antes Vertex AI Search)", { capacity: 2000, latency: 18 }, reg({ perMillionReq: 1500 }), "B\u00FAsqueda gestionada POR CONSULTA ($1,50 por 1.000 en Standard; $4 en Enterprise): cara a alto QPS."),
     t("aws-bedrock", "aws", "managed", ["llm"], "Bedrock", { capacity: 25, latency: 700 }, { us: {}, eu: {} }, "Coste por tokens (lo calcula la simulaci\u00F3n)."),
     t("azure-openai", "azure", "managed", ["llm"], "Azure OpenAI", { capacity: 25, latency: 700 }, { us: {}, eu: {} }, "Coste por tokens (lo calcula la simulaci\u00F3n)."),
     t("gcp-vertex", "gcp", "managed", ["llm"], "Vertex AI (Gemini)", { capacity: 25, latency: 700 }, { us: {}, eu: {} }, "Coste por tokens (lo calcula la simulaci\u00F3n)."),

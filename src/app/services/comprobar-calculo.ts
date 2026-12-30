@@ -151,8 +151,8 @@ class Lector {
     }
     private term(): Val {
         let a = this.pot();
-        while (this.es("op", "*") || this.es("op", "/")) {
-            const op = this.f[this.k++].v;
+        while (this.es("op", "*") || this.es("op", "/") || this.implicita()) {
+            const op = this.implicita() ? "*" : this.f[this.k++].v;
             const d = this.pot();
             if (op === "/" && d.v === 0)
                 throw new Error("div0");
@@ -160,7 +160,17 @@ class Lector {
         }
         return a;
     }
+    private implicita() { const x = this.ver(), a = this.f[this.k - 1]; return !!x && !!a && PEGADO(a, x); }
     private pot(): Val {
+        if (this.es("op", "-")) {
+            this.k++;
+            const x = this.pot();
+            return { v: -x.v, s: `-${x.s}` };
+        }
+        if (this.es("op", "+")) {
+            this.k++;
+            return this.pot();
+        }
         const b = this.unario();
         if (this.es("op", "^")) {
             this.k++;
@@ -230,11 +240,12 @@ function evaluar(f: Ficha[]): Val {
 }
 const MATE: ReadonlySet<Tipo> = new Set<Tipo>(["num", "op", "pi", "pd", "pct", "de", "cur", "eq", "raiz"]);
 const ACABA_OPERANDO = (x: Ficha) => x.t === "num" || x.t === "pd" || x.t === "pct";
+const PEGADO = (a: Ficha, b: Ficha) => b.t === "pi" && a.f === b.i && (a.t === "num" || a.t === "pd");
 const EMPIEZA_OPERANDO = (x: Ficha) => x.t === "num" || x.t === "pi" || x.t === "raiz";
 function trozos(lado: Ficha[]): Ficha[][] {
     const out: Ficha[][] = [[]];
     for (let k = 0; k < lado.length; k++) {
-        if (k > 0 && ACABA_OPERANDO(lado[k - 1]) && EMPIEZA_OPERANDO(lado[k]))
+        if (k > 0 && ACABA_OPERANDO(lado[k - 1]) && EMPIEZA_OPERANDO(lado[k]) && !PEGADO(lado[k - 1], lado[k]))
             out.push([]);
         out[out.length - 1].push(lado[k]);
     }
@@ -248,7 +259,7 @@ function recortar(t: Ficha[]): Ficha[] {
         b--;
     return t.slice(a, b);
 }
-const tieneOperacion = (t: Ficha[]) => t.some(x => x.t === "op" || x.t === "pct" || x.t === "raiz");
+const tieneOperacion = (t: Ficha[]) => t.some((x, k) => x.t === "op" || x.t === "pct" || x.t === "raiz" || (k > 0 && PEGADO(t[k - 1], x)));
 const textoDe = (texto: string, t: Ficha[]) => texto.slice(t[0].i, t[t.length - 1].f);
 export function comprobarTexto(texto: string, preferido: Decimal, forzar?: Decimal): ResultadoComprobar {
     const decimal = forzar ?? detectarDecimal(texto, preferido);

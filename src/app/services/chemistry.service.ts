@@ -123,7 +123,9 @@ export function esTablaConstantes(x: unknown): x is TablaConstantes {
         && t.acidos.every(a => typeof a?.id === "string" && Number.isInteger(a.carga0) && Array.isArray(a.pKa)
             && a.pKa.length > 0 && a.pKa.every(Number.isFinite) && fuentes(a.fuentes))
         && t.indicadores.every(i => typeof i?.id === "string" && Array.isArray(i.viraje) && i.viraje.length === 2
-            && i.viraje.every(Number.isFinite) && fuentes(i.fuentes));
+            && i.viraje.every(Number.isFinite) && fuentes(i.fuentes))
+        && (t.complejos === undefined || Array.isArray(t.complejos) && t.complejos.every(c => typeof c?.id === "string"
+            && !!c.ligando && Array.isArray(c.pasos) && c.pasos.every(p => Number.isInteger(p.n) && Number.isFinite(p.logBeta)) && fuentes(c.fuentes)));
 }
 let cache: Promise<TablaConstantes | null> | null = null;
 export function cargarConstantes(): Promise<TablaConstantes | null> {

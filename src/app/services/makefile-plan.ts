@@ -7,7 +7,7 @@ export interface FicheroVirtual {
 export type Veredicto = "phony" | "no-existe" | "requisito-rehecho" | "requisito-nuevo" | "forzado" | "al-dia" | "fuente" | "sin-regla";
 export interface NodoPlan {
     objetivo: string;
-    origenRegla: "explicita" | "estatica" | "patron" | "ninguna";
+    origenRegla: "explicita" | "estatica" | "patron" | "fabrica" | "ninguna";
     reglaLinea: number | null;
     stem: string | null;
     veredicto: Veredicto;
@@ -57,6 +57,8 @@ interface Estado {
     noFiable: {
         valor: boolean;
     };
+    deFabrica: boolean;
+    hechasDeUna: Set<string>;
     visitados: number;
 }
 function reglaExplicita(mk: MakefileLeido, objetivo: string): ReglaMk | null {
@@ -79,29 +81,93 @@ function requisitosExtra(mk: MakefileLeido, objetivo: string, principal: ReglaMk
     }
     return out;
 }
-function reglaPatron(e: Estado, objetivo: string): {
+const DE_FABRICA: ReglaMk[] = ([
+    ["%.o", "%.c", "$(CC) $(CFLAGS) $(CPPFLAGS) $(TARGET_ARCH) -c -o $@ $<"],
+    ...["%.cc", "%.cpp", "%.C"].map(f => ["%.o", f, "$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(TARGET_ARCH) -c -o $@ $<"]),
+    ["%.o", "%.s", "$(AS) $(ASFLAGS) $(TARGET_MACH) -o $@ $<"],
+    ["%", "%.o", "$(CC) $(LDFLAGS) $(TARGET_ARCH) $^ $(LOADLIBES) $(LDLIBS) -o $@"],
+    ["%", "%.c", "$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $(TARGET_ARCH) $^ $(LOADLIBES) $(LDLIBS) -o $@"],
+    ...["%.cc", "%.cpp", "%.C"].map(f => ["%", f, "$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) $(TARGET_ARCH) $^ $(LOADLIBES) $(LDLIBS) -o $@"]),
+] as [
+    string,
+    string,
+    string
+][]).map(([objetivo, requisito, texto]) => ({
+    objetivos: [objetivo],
+    requisitos: [requisito],
+    soloOrden: [],
+    linea: 0,
+    patron: true,
+    dobleDosPuntos: false,
+    deFabrica: true,
+    receta: [{ texto, linea: 0, silenciosa: false, ignoraError: false, siempre: false }],
+}));
+function deFabricaActivas(mk: MakefileLeido): boolean {
+    const flags = mk.vars.get("MAKEFLAGS")?.valor ?? "";
+    if (/--no-builtin-rules|(^|\s)-?[a-zA-Z]*r[a-zA-Z]*(\s|$)/.test(flags.replace(/--(?!no-builtin-rules)[\w-]+(=\S*)?/g, "")))
+        return false;
+    const suf = mk.especiales.get(".SUFFIXES");
+    return !(suf && suf.length === 0);
+}
+function ubicar(e: Estado, p: string): string {
+    if (e.fechas.has(p) || p.startsWith("/") || reglaExplicita(e.mk, p))
+        return p;
+    for (const b of e.mk.busqueda) {
+        if (casarPatron(b.patron, p) === null)
+            continue;
+        for (const c of b.carpetas) {
+            const ruta = c === "." ? p : `${c.replace(/\/+$/, "")}/${p}`;
+            if (e.fechas.has(ruta))
+                return ruta;
+        }
+    }
+    return p;
+}
+const MAX_CADENA = 6;
+function reglaPatron(e: Estado, objetivo: string, usadas: readonly ReglaMk[] = []): {
     regla: ReglaMk;
     stem: string;
 } | null {
+    if (usadas.length > MAX_CADENA)
+        return null;
     const candidatas: {
         regla: ReglaMk;
         stem: string;
     }[] = [];
-    for (const r of e.mk.reglas) {
-        if (!r.patron)
-            continue;
+    const mete = (r: ReglaMk) => {
+        if (usadas.includes(r))
+            return;
         for (const pat of r.objetivos) {
             const stem = casarPatron(pat, objetivo);
-            if (stem !== null) {
+            if (stem) {
                 candidatas.push({ regla: r, stem });
                 break;
             }
         }
+    };
+    for (const r of e.mk.reglas)
+        if (r.patron)
+            mete(r);
+    if (e.deFabrica) {
+        const anulada = (f: ReglaMk) => e.mk.reglas.some(r => r.patron && r.objetivos.includes(f.objetivos[0]) && r.requisitos[0] === f.requisitos[0]);
+        for (const r of DE_FABRICA)
+            if (!anulada(r))
+                mete(r);
     }
-    for (const c of candidatas) {
-        const reqs = c.regla.requisitos.map(p => aplicarPatron(p, c.stem));
-        const viables = reqs.every(p => e.fechas.has(p) || reglaExplicita(e.mk, p) !== null);
-        if (viables)
+    candidatas.sort((a, b) => a.stem.length - b.stem.length);
+    const conReceta = candidatas.filter(c => c.regla.receta.length > 0);
+    const requisitosDe = (c: {
+        regla: ReglaMk;
+        stem: string;
+    }) => [...c.regla.requisitos, ...c.regla.soloOrden].map(p => ubicar(e, aplicarPatron(p, c.stem)));
+    const hay = (p: string) => e.fechas.has(p) || reglaExplicita(e.mk, p) !== null || e.mk.phony.has(p);
+    for (const c of conReceta)
+        if (requisitosDe(c).every(hay))
+            return c;
+    for (const c of conReceta) {
+        if (c.regla.deFabrica && c.regla.objetivos[0] === "%")
+            continue;
+        if (requisitosDe(c).every(p => hay(p) || reglaPatron(e, p, [...usadas, c.regla]) !== null))
             return c;
     }
     return null;
@@ -122,8 +188,15 @@ function conVarsObjetivo(base: TablaVars, extra: DefVar[]): TablaVars {
     if (extra.length === 0)
         return base;
     const t: TablaVars = new Map(base);
-    for (const d of extra)
-        t.set(d.nombre, d);
+    for (const d of extra) {
+        const previa = d.suma ? t.get(d.nombre) : undefined;
+        if (!previa) {
+            t.set(d.nombre, d);
+            continue;
+        }
+        const base_ = previa.sabor === "simple" ? previa.valor.replace(/\$/g, "$$$$") : previa.valor;
+        t.set(d.nombre, { ...previa, sabor: "recursiva", valor: base_ === "" ? d.valor : `${base_} ${d.valor}`, linea: d.linea });
+    }
     return t;
 }
 function actualizar(e: Estado, objetivo: string, varsHeredadas: DefVar[]): NodoPlan | null {
@@ -157,17 +230,21 @@ function actualizar(e: Estado, objetivo: string, varsHeredadas: DefVar[]): NodoP
     }
     e.enCurso.push(objetivo);
     const explicita = reglaExplicita(e.mk, objetivo);
-    const patron = explicita ? null : reglaPatron(e, objetivo);
-    const regla = explicita ?? patron?.regla ?? null;
+    const esPhony = e.mk.phony.has(objetivo);
+    const patron = explicita?.receta.length || esPhony ? null : reglaPatron(e, objetivo);
+    const regla = patron?.regla ?? explicita ?? null;
     const stem = patron?.stem ?? null;
-    const origenRegla: NodoPlan["origenRegla"] = explicita ? (explicita.patronObjetivo ? "estatica" : "explicita") : patron ? "patron" : "ninguna";
+    const origenRegla: NodoPlan["origenRegla"] = patron ? (patron.regla.deFabrica ? "fabrica" : "patron") : explicita ? (explicita.patronObjetivo ? "estatica" : "explicita") : "ninguna";
     const stemEfectivo = stem ?? (explicita?.patronObjetivo ? casarPatron(explicita.patronObjetivo, objetivo) : null);
     const sustituir = (p: string) => (stemEfectivo !== null && p.includes("%")) ? aplicarPatron(p, stemEfectivo) : p;
     const requisitos = [
         ...(regla?.requisitos ?? []).map(sustituir),
-        ...requisitosExtra(e.mk, objetivo, explicita).map(sustituir),
-    ];
-    const soloOrden = (regla?.soloOrden ?? []).map(sustituir);
+        ...requisitosExtra(e.mk, objetivo, patron ? null : explicita).map(sustituir),
+    ].map(p => ubicar(e, p));
+    const soloOrden = [
+        ...(regla?.soloOrden ?? []),
+        ...(patron ? e.mk.reglas.filter(r => !r.patron && r.objetivos.includes(objetivo)).flatMap(r => r.soloOrden) : []),
+    ].map(sustituir).map(p => ubicar(e, p));
     const varsAqui = [...varsHeredadas, ...(e.mk.varsObjetivo.get(objetivo) ?? [])];
     const hijos: string[] = [];
     for (const p of requisitos) {
@@ -179,7 +256,6 @@ function actualizar(e: Estado, objetivo: string, varsHeredadas: DefVar[]): NodoP
         hijos.push(p);
     }
     e.enCurso.pop();
-    const esPhony = e.mk.phony.has(objetivo);
     const mtimeAntes = e.fechas.get(objetivo) ?? null;
     const forzado = !!e.opts.forzarTodo;
     const supuesto = e.opts.suponerNuevos?.includes(objetivo) ?? false;
@@ -193,7 +269,7 @@ function actualizar(e: Estado, objetivo: string, varsHeredadas: DefVar[]): NodoP
         const t = e.fechas.get(p);
         return t !== undefined && t > mtimeAntes;
     });
-    if (!regla && mtimeAntes === null) {
+    if (!regla && mtimeAntes === null && !esPhony) {
         veredicto = "sin-regla";
         e.diags.push({
             gravedad: "error",
@@ -202,7 +278,7 @@ function actualizar(e: Estado, objetivo: string, varsHeredadas: DefVar[]): NodoP
             datos: { objetivo },
         });
     }
-    else if (!regla) {
+    else if (!regla && !esPhony) {
         veredicto = "fuente";
     }
     else if (forzado) {
@@ -234,20 +310,31 @@ function actualizar(e: Estado, objetivo: string, varsHeredadas: DefVar[]): NodoP
     const receta: string[] = [];
     if (regla && seReconstruye) {
         const vars = conVarsObjetivo(e.mk.vars, varsAqui);
-        const auto = automaticas(objetivo, requisitos, soloOrden, stemEfectivo, nuevosParaSigno);
-        for (const l of regla.receta) {
-            receta.push(expandir(l.texto, {
-                vars,
-                auto,
-                ficheros: [...e.fechas.keys()],
-                stubsShell: e.opts.stubsShell,
-                linea: l.linea,
-                diags: e.diags,
-                marcaNoFiable: e.noFiable,
-            }));
-        }
+        const autoRegla = automaticas(objetivo, requisitos, soloOrden, stemEfectivo, nuevosParaSigno);
+        const aCorrer = regla.dobleDosPuntos
+            ? e.mk.reglas.filter(r => r.dobleDosPuntos && !r.patron && r.objetivos.includes(objetivo)
+                && (mtimeAntes === null || esPhony || forzado || !r.requisitos.length || r.requisitos.some(p => nuevosParaSigno.includes(p))))
+            : [regla];
+        const varios = (regla.agrupada || regla.patron) && regla.objetivos.length > 1;
+        const clave = varios ? `${e.mk.reglas.indexOf(regla)}|${stemEfectivo ?? ""}` : "";
+        const yaCorrio = varios && e.hechasDeUna.has(clave);
+        if (varios)
+            e.hechasDeUna.add(clave);
+        for (const r of yaCorrio ? [] : aCorrer)
+            for (const l of r.receta) {
+                const auto = r === regla ? autoRegla : automaticas(objetivo, r.requisitos.map(sustituir), r.soloOrden, null, nuevosParaSigno);
+                receta.push(expandir(l.texto, {
+                    vars,
+                    auto,
+                    ficheros: [...e.fechas.keys()],
+                    stubsShell: e.opts.stubsShell,
+                    linea: l.linea,
+                    diags: e.diags,
+                    marcaNoFiable: e.noFiable,
+                }));
+            }
     }
-    const sinReceta = !regla || regla.receta.length === 0;
+    const sinReceta = !regla || (seReconstruye ? receta.length === 0 : regla.receta.length === 0);
     let mtimeDespues = mtimeAntes;
     if (seReconstruye && !sinReceta) {
         mtimeDespues = e.reloj++;
@@ -257,7 +344,7 @@ function actualizar(e: Estado, objetivo: string, varsHeredadas: DefVar[]): NodoP
     const nodo: NodoPlan = {
         objetivo,
         origenRegla,
-        reglaLinea: regla?.linea ?? null,
+        reglaLinea: regla?.linea || null,
         stem: stemEfectivo,
         veredicto,
         culpables,
@@ -339,6 +426,8 @@ export function planificar(mk: MakefileLeido, ficheros: readonly FicheroVirtual[
         opts,
         noFiable: { valor: mk.noFiable },
         visitados: 0,
+        deFabrica: deFabricaActivas(mk),
+        hechasDeUna: new Set(),
     };
     if (pedidos.length === 0) {
         e.diags.push({ gravedad: "error", regla: "sin-objetivo", linea: 0, datos: {} });

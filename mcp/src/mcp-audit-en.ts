@@ -11,7 +11,7 @@ function envenenamiento(d: Datos): string {
         ? `${s(d, "patas")}/3 signals — matches the published pattern: it asks to read something sensitive AND send it (${reglas}).`
         : `${s(d, "patas")}/3 signals of the trifecta (${reglas}); missing: ${lista(s(d, "faltan"), PATA) || "\u2014"}.`;
     if (d["enEsquema"])
-        t += ` In the schema: ${s(d, "enEsquema")}.`;
+        t += ` Found in: ${s(d, "enEsquema")}.`;
     if (d["codificado"])
         t += " It was ENCODED (base64, hex or %xx): a person does not see it, the model does.";
     return t;

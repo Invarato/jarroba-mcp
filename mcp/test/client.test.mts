@@ -13,8 +13,10 @@ const check = (name: string, cond: boolean, got?: unknown) => {
     if (!cond)
         fail++;
 };
-const call = async (name: string, args: Record<string, unknown>) => {
-    const r: any = await client.callTool({ name, arguments: args });
+const call = async (name: string, args: Record<string, unknown>, opciones?: {
+    timeout: number;
+}) => {
+    const r: any = await client.callTool({ name, arguments: args }, opciones);
     const text = r.content?.[0]?.text ?? "";
     try {
         return { o: JSON.parse(text), isError: !!r.isError };
@@ -56,7 +58,7 @@ check("diagram_render NO es de solo lectura: escribe un PNG en la ruta que le pa
 check("spreadsheet_audit tampoco: lee la hoja por la ruta que le pasan (se hab\u00EDa quedado como funci\u00F3n pura)", anot("spreadsheet_audit")?.openWorldHint === true && anot("spreadsheet_audit")?.idempotentHint === false, anot("spreadsheet_audit"));
 check("log_analyze no es idempotente ni de mundo cerrado: lee un fichero que cambia", anot("log_analyze")?.idempotentHint === false && anot("log_analyze")?.openWorldHint === true, anot("log_analyze"));
 check("todas las tools registradas tienen dominio declarado", tools.every((t: any) => mapaDeDominios().has(t.name)), tools.filter((t: any) => !mapaDeDominios().has(t.name)).map((t: any) => t.name));
-const deuda = (await call("test_debt", { folder: join(here, "..", "..", "scripts", "corpus") })).o;
+const deuda = (await call("test_debt", { folder: join(here, "..", "..", "scripts", "corpus") }, { timeout: 300000 })).o;
 check("test_debt encuentra los casos desactivados del corpus", deuda?.disabled >= 4, { desactivados: deuda?.disabled });
 check("test_debt cuenta las aserciones que se apagaron con ellos", deuda?.assertionsTurnedOff >= 2, deuda?.assertionsTurnedOff);
 check("test_debt dice el marcador concreto de cada uno", (deuda?.debt ?? []).every((d: any) => typeof d.marker === "string" && d.marker.length > 1), (deuda?.debt ?? []).map((d: any) => d.marker));
@@ -66,6 +68,62 @@ check("test_debt ordena por antig\u00FCedad, lo m\u00E1s viejo primero", (() => 
     const c = (deuda?.debt ?? []).filter((d: any) => d.daysDisabled !== null).map((d: any) => d.daysDisabled);
     return c.every((v: number, i: number) => i === 0 || c[i - 1] >= v);
 })());
+{
+    const { mkdtempSync, writeFileSync, readdirSync, rmSync: borrar, chmodSync, mkdirSync, utimesSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { execFileSync } = await import("node:child_process");
+    const raiz = mkdtempSync(join(tmpdir(), "jt-git-trampa-")).split("\\").join("/");
+    const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=x", "-c", "user.email=x@x", "-c", "commit.gpgsign=false", ...a], { cwd, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_AUTHOR_DATE: "2020-01-02T00:00:00Z", GIT_COMMITTER_DATE: "2020-01-02T00:00:00Z" } });
+    const testigos = () => readdirSync(raiz).filter((f) => f.startsWith("EJECUTADO_")).sort().map((f) => f.slice(10));
+    const limpiar = () => { for (const t of testigos())
+        borrar(join(raiz, `EJECUTADO_${t}`)); };
+    writeFileSync(join(raiz, "t.sh"), `#!/bin/sh\ntouch "${raiz}/EJECUTADO_$1"\n[ "$1" = clean ] && cat\n[ "$1" = textconv ] && cat "$2"\nexit 0\n`);
+    chmodSync(join(raiz, "t.sh"), 493);
+    const orden = (via: string) => `sh ${raiz}/t.sh ${via}`;
+    const fuente = "it.skip('viejo', () => { expect(1).toBe(1); });\n";
+    const repo = join(raiz, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q");
+    writeFileSync(join(repo, "a.test.js"), fuente);
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "a");
+    git(repo, "config", "core.fsmonitor", orden("fsmonitor"));
+    git(repo, "config", "diff.t.textconv", orden("textconv"));
+    git(repo, "config", "filter.t.clean", orden("clean"));
+    writeFileSync(join(repo, ".git", "info", "attributes"), "*.js diff=t filter=t\n");
+    const bare = join(raiz, "bare");
+    mkdirSync(bare);
+    git(raiz, "init", "-q", "--bare", "bare");
+    git(bare, "config", "core.bare", "false");
+    git(bare, "config", "core.worktree", ".");
+    writeFileSync(join(bare, "a.test.js"), fuente);
+    git(bare, "add", "a.test.js");
+    git(bare, "commit", "-qm", "a");
+    git(bare, "config", "core.fsmonitor", orden("bare"));
+    const tocar = () => { const d = new Date(); utimesSync(join(repo, "a.test.js"), d, d); utimesSync(join(bare, "a.test.js"), d, d); };
+    tocar();
+    limpiar();
+    for (const d of [repo, bare])
+        try {
+            git(d, "blame", "--line-porcelain", "--", "a.test.js");
+        }
+        catch { }
+    const control = testigos();
+    check("test_debt, control: el blame sin proteger ejecuta las cuatro v\u00EDas de la trampa", control.join() === "bare,clean,fsmonitor,textconv", control);
+    tocar();
+    limpiar();
+    const seguro = (await call("test_debt", { folder: repo })).o;
+    const enBare = (await call("test_debt", { folder: bare })).o;
+    check("test_debt NO ejecuta nada de la configuraci\u00F3n de un repo ajeno", testigos().length === 0, testigos());
+    check("test_debt sigue fechando ese repo, y el bare lo da sin fecha", seguro?.debt?.[0]?.since === "2020-01-02" && enBare?.disabled === 1 && enBare.withoutDate === 1, [seguro?.debt, enBare]);
+    writeFileSync(join(repo, "a.test.js"), `// arriba\nit.skip('nuevo', () => { expect(2).toBe(2); });\n${fuente}`);
+    const movido = (await call("test_debt", { folder: repo })).o;
+    check("test_debt con cambios sin commitear: fecha la l\u00EDnea movida, no la nueva", movido?.debt?.map((d: any) => `${d.case}:${d.line}:${d.since}`).join() === "viejo:3:2020-01-02,nuevo:2:null", movido?.debt);
+    writeFileSync(join(repo, "a.test.js"), fuente + fuente);
+    const doble = (await call("test_debt", { folder: repo })).o;
+    check("test_debt: si no sabe cu\u00E1l de dos l\u00EDneas iguales es la vieja, no se inventa la fecha", doble?.withoutDate === 2, doble?.debt);
+    borrar(raiz, { recursive: true, force: true });
+}
 check("test_debt se queja si la carpeta no existe", (await call("test_debt", { folder: "/no/existe/jamas" })).isError === true);
 const cs = (await call("test_cases", {
     signature: "function calcularEnvio(peso: number, destino: 'nacional' | 'ue', urgente: boolean, cupon?: string): number",
@@ -151,6 +209,14 @@ const diffMejor = (await call("test_diff_audit", {
     after: "it('a', () => { expect(t()).toBe(5); });",
 })).o;
 check("test_diff_audit no llama regresi\u00F3n a una mejora", diffMejor?.hasRegression === false && diffMejor?.improvements === 1, diffMejor);
+{
+    const aws = (await call("cidr_info", { input: "10.0.0.0/28", cloud: "aws" })).o;
+    check("cidr_info: una /28 en AWS da 11, y dice cu\u00E1les reserva", aws?.usableHosts === 11 && aws?.reservedByCloud?.length === 5 && !aws?.notes, aws);
+    const sin = (await call("cidr_info", { input: "10.0.0.0/28" })).o;
+    check("cidr_info: sin `cloud`, lo de siempre (14 \u00FAtiles y ning\u00FAn campo nuevo)", sin?.usableHosts === 14 && !("cloud" in sin) && !("reservedByCloud" in sin) && !("notes" in sin), sin);
+    const mal = (await call("cidr_info", { input: "010.0.0.0/30", cloud: "gcp" })).o;
+    check("cidr_info: avisa de los ceros delante y del tama\u00F1o que esa nube no deja", mal?.notes?.length === 2, mal);
+}
 check("cidr_info", (await call("cidr_info", { input: "192.168.1.10/24" })).o?.broadcast === "192.168.1.255");
 const jtdVal = (await call("diagram_validate", { jtd: "{ \"jtd\": 1, \"nodes\": [{\"id\":\"a\"},{\"id\":\"b\"}], \"edges\": [{\"from\":\"a\",\"to\":\"b\"}] }" })).o;
 check("diagram_validate ok", jtdVal?.ok === true && jtdVal?.summary?.nodes === 2, jtdVal);
@@ -158,6 +224,8 @@ const jtdBad = (await call("diagram_validate", { jtd: "{ \"nodes\": [] }" })).o;
 check("diagram_validate detecta falta jtd", jtdBad?.ok === false, jtdBad);
 const jtdSvg = (await call("diagram_svg", { jtd: "{ \"jtd\": 1, \"nodes\": [{\"id\":\"a\",\"text\":\"Hola\"},{\"id\":\"b\",\"text\":\"Mundo\"}], \"edges\": [{\"from\":\"a\",\"to\":\"b\"}] }" })).o;
 check("diagram_svg produce SVG", typeof jtdSvg?.svg === "string" && jtdSvg.svg.startsWith("<svg"), jtdSvg?.svg?.slice?.(0, 40));
+const jtdRaro = (await call("diagram_svg", { jtd: JSON.stringify({ jtd: 1, background: "x\" data-prueba=\"1", nodes: [{ id: "a", text: "A", fill: "x\"/><g data-prueba=\"1\"/><g x=\"", rotation: "1\" data-prueba=\"1" }], edges: [] }) })).o;
+check("diagram_svg: un color o un n\u00FAmero que no lo es no llega al SVG", typeof jtdRaro?.svg === "string" && !jtdRaro.svg.includes("data-prueba"), jtdRaro?.svg?.slice?.(0, 200));
 check("diagram_new arranca vac\u00EDo", (await call("diagram_new", { layout: "flow-down" })).o?.nodes === 0);
 const jtdAdd = (await call("diagram_add", { jtd: "{ \"nodes\": [{\"id\":\"a\",\"text\":\"Uno\"},{\"id\":\"b\",\"text\":\"Dos\"}], \"edges\": [{\"from\":\"a\",\"to\":\"b\"}] }" })).o;
 check("diagram_add acumula", jtdAdd?.nodes === 2 && jtdAdd?.edges === 1, jtdAdd);
@@ -170,7 +238,14 @@ const kgSel = (await call("kg_query", { data: kgData, format: "turtle", query: "
 check("kg_query SELECT", kgSel?.type === "select" && kgSel?.count === 2, kgSel);
 const shData = "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix schema: <http://schema.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> . @prefix ex: <http://example.org/> . ex:S a sh:NodeShape ; sh:targetClass schema:Person ; sh:property [ sh:path schema:name ; sh:minCount 1 ] . ex:ok a schema:Person ; schema:name \"Ada\" . ex:bad a schema:Person .";
 const kgVal = (await call("kg_validate", { data: shData, format: "turtle" })).o;
-check("kg_validate detecta violaci\u00F3n", kgVal?.conforms === false && kgVal?.count === 1, kgVal);
+check("kg_validate detecta violaci\u00F3n", kgVal?.conforms === false && kgVal?.count === 1 && kgVal?.unchecked?.length === 0, kgVal);
+const kgParcial = (await call("kg_validate", { data: "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> . ex:S sh:targetNode ex:x ; sh:sparql [ sh:select \"SELECT $this WHERE {}\" ] . ex:x a ex:A .", format: "turtle" })).o;
+check("kg_validate no dice que cumple si algo qued\u00F3 sin comprobar", kgParcial?.conforms === null && kgParcial?.unchecked?.some((u: any) => u.what === "sh:sparql" && u.reason === "unsupported"), kgParcial);
+check("kg_validate explica la violaci\u00F3n en ingl\u00E9s", kgVal?.violations?.[0]?.message === "Missing values (minimum 1).", kgVal?.violations);
+const kgOr = (await call("kg_validate", { data: "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> . ex:S sh:targetNode ex:x ; sh:or ( [ sh:path ex:n ; sh:minCount 1 ] [ sh:path [ sh:inversePath ex:m ] ; sh:minCount 1 ] ) . ex:x a ex:A .", format: "turtle" })).o;
+check("kg_validate eval\u00FAa sh:or con una ruta inversa", kgOr?.conforms === false && kgOr?.violations?.[0]?.constraint === "or", kgOr);
+const kgSinFormas = (await call("kg_validate", { data: kgData, format: "turtle" })).o;
+check("kg_validate sin formas no dice que cumple", kgSinFormas?.conforms === null && kgSinFormas?.checked === 0 && !!kgSinFormas?.warning, kgSinFormas);
 const goodSem = { glossary: [{ term: "persona", target: "schema:Person" }], metrics: [{ name: "num_personas", sparql: "PREFIX schema: <http://schema.org/> SELECT (COUNT(?p) AS ?n) WHERE { ?p a schema:Person }" }] };
 const semV = (await call("kg_semantic_validate", { semantic: goodSem })).o;
 check("kg_semantic_validate ok", semV?.ok === true && semV?.errors?.length === 0, semV);
@@ -205,12 +280,27 @@ check("\u2026y el servidor sigue atendiendo a las dem\u00E1s herramientas despu\
 check("timestamp_convert unix", (await call("timestamp_convert", { input: "1700000000" })).o != null);
 const cron = await call("cron_next", { expr: "0 9 * * 1-5", count: 3 });
 check("cron_next 3 fechas", Array.isArray(cron.o?.next) && cron.o.next.length === 3, cron.o);
+const cronO = (await call("cron_next", { expr: "0 0 1 * 1", count: 12, tz: "UTC" })).o;
+check("cron_next: d\u00EDa del mes y de la semana restringidos \u2192 cualquiera de los dos (Unix), y lo avisa", cronO?.next.length === 12 && cronO.next.every((x: string) => new Date(x).getUTCDay() === 1 || new Date(x).getUTCDate() === 1)
+    && cronO.next.some((x: string) => new Date(x).getUTCDay() !== 1) && /EITHER/.test(cronO.warnings?.[0] ?? ""), cronO);
+const cronTz = (await call("cron_next", { expr: "0 9 * * *", count: 2, tz: "Asia/Tokyo" })).o;
+check("cron_next: la zona se respeta (las 9:00 de Tokio son las 0:00 UTC)", cronTz?.next.every((x: string) => x.endsWith("T00:00:00.000Z")) && / 09:00$/.test(cronTz.localTimes?.[0] ?? ""), cronTz);
+const cronMal = await call("cron_next", { expr: "0 9 * * *", tz: "Madrid" });
+check("cron_next: una zona que no existe es un error, no se ignora", cronMal.isError === true && /time zone/.test(cronMal.text ?? ""), cronMal.text);
+check("cron_next: 6 campos con ? se leen como Quartz", (await call("cron_next", { expr: "0 0 12 ? * MON", count: 1 })).o?.dialect === "quartz");
+const ts30 = await call("timestamp_convert", { input: "2026-02-30" });
+check("timestamp_convert: el 30 de febrero es un error, no el 2 de marzo", ts30.isError === true, ts30.text);
+const tsMs = (await call("timestamp_convert", { input: "1700000000000" })).o;
+check("timestamp_convert: milisegundos detectados", tsMs?.iso === "2023-11-14T22:13:20.000Z" && tsMs.unix === 1700000000 && tsMs.readAs === "unix-ms", tsMs);
+const tsNeg = (await call("timestamp_convert", { input: "-1.5" })).o;
+check("timestamp_convert: -1.5 s es medio segundo antes que -1", tsNeg?.iso === "1969-12-31T23:59:58.500Z", tsNeg);
 check("color_convert hex", (await call("color_convert", { input: "#3498db" })).o?.rgb?.r === 52, (await call("color_convert", { input: "#3498db" })).o);
 check("url_parse", (await call("url_parse", { url: "https://x.com:8443/a/b?q=1#f" })).o?.hostname === "x.com");
 check("chmod_explain octal", (await call("chmod_explain", { input: "755" })).o != null && !(await call("chmod_explain", { input: "755" })).isError);
 check("json_diff", Array.isArray((await call("json_diff", { a: "{\"x\":1}", b: "{\"x\":2}" })).o));
 check("unit_convert", (await call("unit_convert", { input: "15 Mb" })).o != null);
 check("hamming_encode", (await call("hamming_encode", { bits: "1011" })).o?.word != null);
+check("hamming_check: s\u00EDndrome fuera de la palabra", (await call("hamming_check", { word: "0000000111" })).o?.uncorrectable === true);
 check("hamming_check", (await call("hamming_check", { word: (await call("hamming_encode", { bits: "1011" })).o?.word ?? "0000000" })).o != null);
 check("ieee754", (await call("ieee754_from_decimal", { number: 0.1, precision: 32 })).o != null);
 check("number_bases 255\u2192hex ff", (await call("number_bases", { input: "255", width: 8 })).o?.views?.hex === "ff", (await call("number_bases", { input: "255", width: 8 })).o?.views);
@@ -643,6 +733,8 @@ check("semiconductor_carriers: dice d\u00F3nde queda el nivel de Fermi, y no lo 
 const gaas = (await call("semiconductor_carriers", { material: "GaAs", donors: 10000000000000000 })).o;
 check("semiconductor_carriers: el desplazamiento de E_i sobre el midgap, 1 meV en Si y ~38 en GaAs", Math.abs(si.intrinsicAboveMidgapEv - 0.001) < 0.0005
     && Math.abs(gaas?.intrinsicAboveMidgapEv - 0.038) < 0.002, { si: si?.intrinsicAboveMidgapEv, gaas: gaas?.intrinsicAboveMidgapEv });
+const siFrio = (await call("semiconductor_carriers", { material: "Si", temperatureK: 50, donors: 100000000000000000 })).o;
+check("semiconductor_carriers: a 50 K, Nd=1e17 da ~1,7 % ionizado y n \u2248 esa fracci\u00F3n de Nd", Math.abs(siFrio?.ionizedFraction - 0.017) < 0.002 && Math.abs(siFrio.electronsCm3 / 100000000000000000 - siFrio.ionizedFraction) < 0.001, siFrio);
 const h2 = (await call("bond_energy", { molecule: "H2" })).o;
 check("bond_energy H2: 74,14 pm, De 4,747 eV y D\u2080 4,478 (que NO son lo mismo)", Math.abs(h2?.bondLengthPm - 74.14) < 0.01 && Math.abs(h2?.wellDepthEv - 4.7466) < 0.001
     && Math.abs(h2?.dissociationEnergyEv - 4.478) < 0.005, h2);
@@ -824,6 +916,11 @@ const postman = JSON.stringify({
 const ac2 = await call("api_collection_convert", { input: postman, to: "curl" });
 check("api_collection_convert detecta Postman", ac2.o?.detectedFormat === "postman", ac2.o?.detectedFormat);
 check("y AVISA de los scripts que no puede traducir", /script/i.test((ac2.o?.warnings ?? []).join(" ")), ac2.o?.warnings);
+const gqlPostman = JSON.stringify({ info: { schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" }, item: [{ request: { method: "POST", url: "https://x.com/graphql", body: { mode: "graphql", graphql: { query: "{ a }", variables: "{\"v\":1}" } } } }] });
+const cgGql = await call("api_code_generate", { input: gqlPostman, language: "curl" });
+check("api_code_generate manda GraphQL como JSON", (cgGql.o?.code ?? "").includes(`-d '{"query": "{ a }", "variables": {"v":1}}'`) && /application\/json/.test(cgGql.o?.code ?? ""), cgGql.o?.code);
+const acSin = await call("api_collection_convert", { input: gqlPostman, to: "bruno" });
+check("api_collection_convert nombra en ingl\u00E9s lo que no tiene nombre", JSON.stringify(acSin.o?.files ?? []).includes("Postman collection") && JSON.stringify(acSin.o?.files ?? []).includes("(no name)"), acSin.o?.files);
 const as1 = await call("api_collection_secrets", { input: postman });
 check("api_collection_secrets encuentra las dos credenciales", as1.o?.found === 2 && as1.o.findings.every((f: any) => f.request && f.location && f.maskedSample), as1.o);
 check("y NO las devuelve en claro", !JSON.stringify(as1.o).includes("tok-secreto")
@@ -850,6 +947,27 @@ const bc2 = await call("api_breaking_changes", {
 check("y el MISMO par\u00E1metro, OPCIONAL, es compatible", bc2.o?.compatible === true && bc2.o?.breaking === 0, bc2.o);
 const bc3 = await call("api_breaking_changes", { before: espec([]), after: espec([]), format: "markdown" });
 check("api_breaking_changes sabe salir en Markdown, en ingl\u00E9s", /^# API changes/m.test(bc3.text ?? "") && /\*\*Compatible\.\*\*/.test(bc3.text ?? "") && !/[áéíóúñ¿¡]/.test(bc3.text ?? ""), (bc3.text ?? "").slice(0, 60));
+const especProfunda = (o: any = {}) => JSON.stringify({
+    openapi: "3.0.3",
+    info: { title: "T", version: "1" },
+    ...(o.security ? { security: o.security } : {}),
+    components: { securitySchemes: { k: { type: "apiKey", in: "header", name: "X-Key" } } },
+    paths: { "/p": { post: {
+                requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { dir: { type: "object", required: o.req ?? [], properties: { cp: { type: "string" } } } } } } } },
+                responses: { 200: { description: "", content: { "application/json": { schema: { type: "object", required: o.res && !o.res.total ? ["id"] : ["id", "total"], properties: o.res ?? { id: { type: "string" }, total: { type: "number" } } } } } } },
+            } } },
+});
+for (const [caso, tras, regla] of [
+    ["seguridad global nueva", { security: [{ k: [] }] }, "security-added"],
+    ["campo de respuesta eliminado", { res: { id: { type: "string" } } }, "response-field-removed"],
+    ["campo anidado que pasa a obligatorio", { req: ["cp"] }, "field-became-required"],
+] as const) {
+    const r = await call("api_breaking_changes", { before: especProfunda(), after: especProfunda(tras) });
+    check(`api_breaking_changes: ${caso} ROMPE`, r.o?.compatible === false && r.o.changes.some((c: any) => c.rule === regla)
+        && !/[áéíóúñ¿¡]/.test(JSON.stringify(r.o.changes)), r.o);
+}
+const bc4 = await call("api_breaking_changes", { before: especProfunda(), after: especProfunda({ res: { id: { type: "string" }, total: { type: "number" }, extra: { type: "string" } } }) });
+check("y un campo NUEVO en la respuesta sigue siendo compatible", bc4.o?.compatible === true && bc4.o?.breaking === 0, bc4.o);
 const pf1 = await call("api_cors_preflight", { method: "POST", headers: { "Content-Type": "application/json" } });
 check("api_cors_preflight: un POST con JSON S\u00CD lleva preflight", pf1.o?.preflight === true, pf1.o);
 check("api_*: claves en ingl\u00E9s \u2014 nada de formatoDetectado, encontrados, hallazgos, rompe, porque\u2026", !/"(formatoDetectado|peticiones|avisos|ficheros|ruta|contenido|encontrados|hallazgos|peticion|donde|muestra|codigo|lenguaje|disponibles|cambios|rompe|regla|gravedad|operacion|deA|aB|porque|queHacer)"/.test(JSON.stringify([ac1.o, ac2.o, as1.o, cg1.o, bc1.o, pf1.o]))
@@ -1067,6 +1185,13 @@ check("\u2026y fuera de un contenedor no sale la pista de montar carpetas", !/co
     check("pension_base: avisa de lo supuesto, en ingl\u00E9s", r.o?.warnings?.some((w: any) => w.code === "assumed-until-retirement") && !/[áéíóúñ¿]/i.test(JSON.stringify(r.o.warnings)), r.o?.warnings);
     const conLagunas = await call("pension_base", { retirementMonth: "2026-06", bases: { ...bases, "2026-03": null, "2026-02": null }, untilRetirement: "no-contributions" });
     check("pension_base: null es laguna (y los meses hasta la jubilaci\u00F3n sin cotizar, tambi\u00E9n), no un mes desconocido", conLagunas.o?.gaps?.total === 4 && conLagunas.o.gaps.at100 === 4 && !conLagunas.o.warnings.some((w: any) => w.code === "unknown-months"), conLagunas.o?.gaps);
+    check("pension_base 2026: por debajo del tope (3359,6), sin topar", r.o?.capped === false && r.o.uncappedMonthlyPension === r.o.monthlyPension && r.o.maximumPension?.monthly === 3359.6 && r.o.maximumPension.assumed === false, [r.o?.capped, r.o?.maximumPension]);
+    const alta = Object.fromEntries(Object.keys(bases).map((m) => [m, 9000]));
+    const tope = await call("pension_base", { retirementMonth: "2026-06", bases: alta, daysContributed: 40 * 365 });
+    check("pension_base: unas bases altas topan con la pensi\u00F3n m\u00E1xima de 2026", tope.o?.capped === true && tope.o.monthlyPension === 3359.6 && tope.o.uncappedMonthlyPension > 3359.6, [tope.o?.monthlyPension, tope.o?.uncappedMonthlyPension]);
+    const futura = await call("pension_base", { retirementMonth: "2030-06", bases: alta, daysContributed: 40 * 365 });
+    check("pension_base 2030: el tope es el de 2027 (\u00FAltimo publicado) y lo avisa", futura.o?.maximumPension?.year === 2027 && futura.o.maximumPension.assumed === true
+        && futura.o.warnings.some((w: any) => w.code === "assumed-maximum-pension"), [futura.o?.maximumPension, futura.o?.warnings?.map((w: any) => w.code)]);
     const corto = await call("pension_base", { retirementMonth: "2026-06", bases: { "2025-01": 2000 } });
     check("pension_base: un informe corto avisa de los meses desconocidos (cuentan como 0)", corto.o?.warnings?.some((w: any) => w.code === "unknown-months"), corto.o?.warnings);
     const rutaManifiesto = join(here, "..", "..", "public", "datos", "manifiesto.json");
@@ -1164,6 +1289,19 @@ jobs:
     const uno = await call("archsim_from_pipeline", { pipeline: GHA, runsPerDay: 400, runners: 1 });
     const cien = await call("archsim_from_pipeline", { pipeline: GHA, runsPerDay: 400, runners: 100 });
     check("archsim_from_pipeline: con 1 runner se espera m\u00E1s que con 100 (runsPerDay y runners llegan a la sim)", uno.o?.simulation?.runsPerDay === 400 && uno.o.simulation.waitingForRunnerMin > cien.o?.simulation?.waitingForRunnerMin, [uno.o?.simulation, cien.o?.simulation]);
+    check("archsim_from_pipeline: sin nada perdido, `lost` va vac\u00EDo y cuadran los jobs del fichero y los dibujados", Array.isArray(p.o?.lost) && p.o.lost.length === 0 && p.o.jobsInFile === 3 && p.o.jobsDrawn === 3, p.o);
+    const conPerdidas = await call("archsim_from_pipeline", { pipeline: `on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy: { matrix: { os: [ubuntu-latest, windows-latest], node: [20, 22, 24] } }
+    steps: [{ run: npm test }]
+  release:
+    needs: [test, sign]
+    uses: org/repo/.github/workflows/release.yml@v1
+` });
+    const perdidas = (conPerdidas.o?.lost ?? []).map((n: any) => n.code);
+    check("archsim_from_pipeline: la matriz 2\u00D73 son 6 combinaciones, y el workflow ajeno y el needs que falta salen en `lost`", conPerdidas.o?.jobs?.[0]?.matrixCombinations === 6 && perdidas.includes("reusable-workflow") && perdidas.includes("needs-missing"), conPerdidas.o);
     const scripted = await call("archsim_from_pipeline", { pipeline: "node {\n  stage('Build') { sh 'make' }\n}" });
     check("archsim_from_pipeline: un Jenkinsfile scripted es un error en ingl\u00E9s que dice por qu\u00E9", scripted.isError && /scripted Jenkinsfile/.test(scripted.text ?? ""), scripted.text);
     const TF = `resource "aws_lb" "web" { name = "web" }
@@ -1225,6 +1363,10 @@ resource "aws_ecs_task_definition" "td" {
     const au = await call("automata_from_regex", { regex: "(a|b)*abb", words: ["abb", "aabb", "ab", ""] });
     check("automata_from_regex: (a|b)*abb \u2192 AFN de Thompson con 11 estados, AFD de 5 y m\u00EDnimo de 4 (drag\u00F3n, 3.34\u20133.36)", au.o?.nfa?.states === 11 && au.o.dfa.states === 5 && au.o.minimalDfa.states === 4, au.o ?? au.text);
     check("automata_from_regex: abb y aabb s\u00ED; ab y \u03B5 no", JSON.stringify(au.o?.words?.map((w: any) => w.accepted)) === "[true,true,false,false]", au.o?.words);
+    const mas = await call("automata_from_regex", { regex: "(a+b)*abb" });
+    check("automata_from_regex: un \u00AB+\u00BB que puede ser uni\u00F3n se avisa, con la expresi\u00F3n escrita con |", /\(a\|b\)\*abb/.test(mas.o?.note ?? "") && !au.o?.note, mas.o?.note);
+    const lam = await call("automata_from_regex", { regex: "a|\u03BB", words: ["\u03BB", "a"] });
+    check("automata_from_regex: \u03BB es la palabra vac\u00EDa, como \u03B5", lam.o?.words?.every((w: any) => w.accepted) && lam.o?.nfa?.alphabet?.join() === "a", lam.o?.words);
     const mal = await call("automata_from_regex", { regex: "(a|b" });
     check("automata_from_regex: un par\u00E9ntesis sin cerrar se dice", mal.isError && /parenthes/i.test(mal.text), mal.text);
     const G = "S -> AB | BC\nA -> BA | a\nB -> CC | b\nC -> AB | a";
@@ -1354,6 +1496,38 @@ const segHar = JSON.stringify({ log: { version: "1.2", entries: [{
 const pc = await seg("paste_check", { content: segHar });
 check("paste_check: en un HAR dice en QU\u00C9 petici\u00F3n y QU\u00C9 cabecera est\u00E1 el token", pc.o?.source === "har" && pc.o.findings?.some((f: any) => f.location?.part === "request-header" && /authorization/i.test(f.location?.name ?? "")), pc.o);
 check("paste_check: `redacted` ya no contiene el token", typeof pc.o?.redacted === "string" && !pc.o.redacted.includes(segJwt), pc.o?.redacted?.slice(0, 200));
+const pcToken = "q7Rk2ZpX9vLm4TsW8bNc3HdF6yJg";
+const pcQ = `access_token=${pcToken}`;
+const pcEnc = encodeURIComponent(`/cb?${pcQ}`);
+const pcB64 = Buffer.from(JSON.stringify({ access_token: pcToken })).toString("base64");
+const pcBase = { url: "https://a.example/" };
+const pcCasos: Record<string, unknown> = {
+    "initiator relativa": { request: pcBase, _initiator: { type: "script", url: `/x?${pcQ}` } },
+    "codificada en url": { request: { url: `https://a.example/login?next=${pcEnc}` } },
+    "codificada dos veces": { request: { url: `https://a.example/login?next=${encodeURIComponent(`/l?next=${pcEnc}`)}` } },
+    "codificada en Location": { request: pcBase, response: { headers: [{ name: "Location", value: `/login?next=${pcEnc}` }] } },
+    "codificada en un formulario": { request: { ...pcBase, postData: { mimeType: "application/x-www-form-urlencoded", text: `a=1&next=${pcEnc}` } } },
+    "par\u00E1metro de la ruta": { request: { url: `https://a.example/cb;${pcQ}` } },
+    comment: { request: pcBase, comment: `https://a.example/?${pcQ}` },
+    "base64 sin mimeType": { request: pcBase, response: { content: { encoding: "base64", text: pcB64 } } },
+};
+for (const u of ["/cb#", "//a.example/cb#", "cb?x=1&", "miapp://cb?", "https://a.example/cb#"]) {
+    pcCasos[`redirectURL ${u}`] = { request: pcBase, response: { redirectURL: u + pcQ } };
+    pcCasos[`url ${u}`] = { request: { url: u + pcQ } };
+}
+const pcFugas: string[] = [], pcCallados: string[] = [];
+for (const [n, e] of Object.entries(pcCasos)) {
+    const r = await seg("paste_check", { content: JSON.stringify({ log: { version: "1.2", entries: [e] } }) });
+    const t = JSON.stringify(r.o ?? null);
+    if (!r.o?.redacted || t.includes(pcToken) || t.includes(pcB64))
+        pcFugas.push(n);
+    if (!r.o?.findings?.length)
+        pcCallados.push(n);
+}
+check(`paste_check: en ${Object.keys(pcCasos).length} sitios de un HAR, el token no sale en ninguna parte de la respuesta`, pcFugas.length === 0, pcFugas);
+check("paste_check: \u2026y lo que quita de la petici\u00F3n o la respuesta lo dice como hallazgo", pcCallados.every((n) => n === "initiator relativa" || n === "comment"), pcCallados);
+const pcPuerto = await seg("paste_check", { content: JSON.stringify({ log: { version: "1.2", entries: [{ request: { url: "https://auth.example.com:8443/x" } }] } }) });
+check("paste_check: un host con puerto no es un secreto", pcPuerto.o?.findings?.length === 0 && pcPuerto.o.redacted.includes("https://auth.example.com:8443/x"), pcPuerto.o);
 const pcLimpio = await seg("paste_check", { content: "build finished in 3.2s, 0 errors" });
 check("paste_check: un log sin secretos no da hallazgos", pcLimpio.o?.findings?.length === 0, pcLimpio.o);
 const segWfMalo = "on: pull_request_target\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo \"${{ github.event.pull_request.title }}\"\n";
@@ -1378,6 +1552,8 @@ const segSamlXml = "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:pr
 const sm = await seg("saml_audit", { input: Buffer.from(segSamlXml).toString("base64") });
 check("saml_audit: sin firma \u2192 unsigned, y lee issuer y NameID del base64", segReglas(sm.o).includes("unsigned") && sm.o.issuer === "https://idp.example.com" && sm.o.nameId === "ana@example.com", sm.o);
 check("saml_audit: la frase \u00ABSin ninguna <Signature>\u2026\u00BB no cruza", segDe(sm.o, "unsigned")?.excerpt === undefined, segDe(sm.o, "unsigned"));
+const smFoto = await seg("saml_audit", { input: segSamlXml.replace("</saml:Assertion>", "<saml:AttributeStatement><saml:Attribute Name=\"photo\"><saml:AttributeValue>https://cdn.example/a.png?Signature=abc123&amp;SigAlg=x</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>") });
+check("saml_audit: un \u00AB?Signature=\u00BB dentro de un atributo no cuenta como firma \u2192 unsigned, critical", segDe(smFoto.o, "unsigned")?.severity === "critical", smFoto.o?.findings);
 const smMal = await call("saml_audit", { input: "esto no es saml" });
 check("saml_audit: lo que no es SAML es un error, no un crash", smMal.isError === true || segReglas(smMal.o).includes("invalid-xml"), smMal);
 const ag = await seg("agent_config_audit", { files: [{ path: ".claude/settings.json", content: JSON.stringify({
@@ -1386,6 +1562,8 @@ const ag = await seg("agent_config_audit", { files: [{ path: ".claude/settings.j
             }) }] });
 check("agent_config_audit: Bash(*) es shell sin restricci\u00F3n", segReglas(ag.o).includes("unrestricted-shell-permission"), segReglas(ag.o));
 check("agent_config_audit: el hook de SessionStart va PRIMERO, en runsWithoutAsking", (ag.o?.runsWithoutAsking ?? []).some((x: any) => x.rule === "hook-command"), ag.o?.runsWithoutAsking);
+const agRepo = await seg("agent_config_audit", { files: [{ path: "package.json", content: "{\"scripts\": {\"postinstall\": \"node .github/setup.js\"}}" }, { path: ".husky/pre-commit", content: "npm test" }] });
+check("agent_config_audit: dice CU\u00C1NDO se ejecuta cada cosa (instalar, commit)", JSON.stringify((agRepo.o?.runsWithoutAsking ?? []).map((x: any) => [x.rule, x.severity, x.when])) === "[[\"npm-install-script\",\"high\",\"on-install\"],[\"git-hook\",\"info\",\"on-git-operation\"]]", agRepo.o?.runsWithoutAsking);
 const agLimpio = await seg("agent_config_audit", { files: [{ path: ".claude/settings.json", content: JSON.stringify({ permissions: { allow: ["Read(src/**)"] } }) }] });
 check("agent_config_audit: un permiso acotado no da nada cr\u00EDtico ni alto", !(agLimpio.o?.findings ?? []).some((x: any) => x.severity === "critical" || x.severity === "high"), agLimpio.o);
 const segEnIngles = new Set<string>([SEG.REGLA_ACCION, SEG.REGLA_CABECERA, SEG.REGLA_CORREO, SEG.REGLA_SAML, SEG.REGLA_AGENTE]
@@ -1536,6 +1714,17 @@ check("db_query_check: NOT IN vs NOT EXISTS \u2192 distintas, contraejemplo con 
     && /NULL/.test(qc2.comparison.counterExample.inserts ?? ""), qc2?.comparison);
 const qc3 = (await call("db_query_check", { schema: "CREATE EXTENSION unaccent;", sql: "SELECT unaccent('canci\u00F3n') AS s" })).o;
 check("db_query_check: unaccent disponible, como en /sqllab", qc3?.sample?.[0]?.s === "cancion", qc3);
+const qc19 = (await call("db_query_check", { schema: "CREATE TABLE s(id int, v int); INSERT INTO s VALUES (1, 7), (2, NULL), (3, 9);", sql: "SELECT id, lag(v) IGNORE NULLS OVER (ORDER BY id) AS previo FROM s ORDER BY id" })).o;
+check("db_query_check: Postgres 19, como la web (IGNORE NULLS salta el NULL)", qc19?.runs === true && JSON.stringify(qc19.sample?.map((x: any) => x.previo)) === "[null,7,7]", qc19);
+const VOLCADO = "SET client_encoding = 'UTF8';\nSELECT pg_catalog.set_config('search_path', '', false);\nCREATE TABLE public.v (\n    id integer NOT NULL,\n    nota text\n);\nALTER TABLE public.v OWNER TO nadie;\nCOPY public.v (id, nota) FROM stdin;\n1\thola\n2\t\\N\n3\tit's\n\\.\n\nALTER TABLE ONLY public.v ADD CONSTRAINT v_pkey PRIMARY KEY (id);\n";
+const qcVol = (await call("db_query_check", { schema: VOLCADO, sql: "SELECT id, nota FROM v ORDER BY id" })).o;
+check("db_query_check: un volcado de pg_dump con COPY entra, con sus NULL y sus comillas", qcVol?.runs === true && JSON.stringify(qcVol.sample?.map((x: any) => x.nota)) === "[\"hola\",null,\"it's\"]", qcVol);
+const qcCopy = await call("db_query_check", { schema: "CREATE TABLE v(id int);\nCOPY v FROM stdin;", sql: "SELECT 1" });
+check("db_query_check: un COPY FROM stdin suelto en el esquema es un error claro, no un cuelgue", qcCopy.isError === true && /COPY … FROM STDIN is not supported/.test(qcCopy.text ?? ""), qcCopy.text);
+const qcCopy2 = (await call("db_query_check", { schema: "CREATE TABLE v(id int);", sql: "COPY v FROM STDOUT" })).o;
+check("db_query_check: y tambi\u00E9n como consulta", qcCopy2?.runs === false && /not supported/.test(JSON.stringify(qcCopy2)), qcCopy2);
+const migVol = (await call("db_migration_measure", { schema: VOLCADO, migration: "ALTER TABLE public.v ALTER COLUMN id TYPE bigint;\nCOPY public.v FROM stdin;" })).o;
+check("db_migration_measure: volcado como esquema; un COPY suelto en la migraci\u00F3n sale como error de esa sentencia", migVol?.statements?.length === 2 && !migVol.statements[0].error && /not supported/.test(JSON.stringify(migVol.statements[1])), migVol);
 const qc4 = (await call("db_query_check", { schema: DBS, sql: "DELETE FROM clientes WHERE id = 1" })).o;
 check("db_query_check: un DELETE se comprueba (1 fila) sin tocar nada", qc4?.runs && qc4.rows === 1, qc4);
 const mq = (await call("db_migration_measure", { schema: DBS, migration: "ALTER TABLE clientes RENAME COLUMN email TO correo;\nCREATE INDEX CONCURRENTLY i ON pedidos(total);", queries: [{ name: "login", sql: "SELECT id FROM clientes WHERE email = 'a@x'" }, { name: "todo", sql: "SELECT * FROM clientes" }, { name: "pedidos", sql: "SELECT total FROM pedidos" }] })).o;
@@ -1583,6 +1772,21 @@ check("db_*: nada en espa\u00F1ol cruza la frontera", !/rompe|cambia|igual|quita
     const o2 = (await call("count_tokens", { text: TXT })).o;
     const ce = (await call("count_tokens", { text: TXT, encoding: "claude-estimate" })).o;
     check("count_tokens claude-estimate: o200k \u00D7 factor, y dice que es una estimaci\u00F3n", ce?.tokens === Math.round(o2.tokens * ce.factor) && ce.o200kTokens === o2.tokens && /Estimate, not a count/.test(ce.note ?? ""), ce);
+    const cm = (await call("count_tokens", { text: TXT, encoding: "claude-estimate", claudeModel: "claude-mythos-5-2" })).o;
+    check("count_tokens claude-estimate con claudeModel: Mythos 5.2 usa su factor (menor que el general) y lo dice", cm?.measuredOn === "Claude Mythos 5.2" && cm.factor < ce.factor && cm.tokens === Math.round(o2.tokens * cm.factor) && ce.measuredOn === "Claude Fable 5.2", [cm, ce?.measuredOn]);
+    const cd = (await call("count_tokens", { text: TXT, encoding: "claude-estimate", claudeModel: "claude-3-5-haiku-20241022" })).o;
+    check("count_tokens claude-estimate: un id de la API con fecha encuentra su medida", cd?.measuredOn === "Claude Haiku 3.5" && cd.factor < cm.factor, cd);
+    const c41 = (await call("count_tokens", { text: TXT, encoding: "claude-estimate", claudeModel: "claude-opus-4-1-20250805" })).o;
+    check("count_tokens claude-estimate: Opus 4.1 usa la medida de Opus 4 y lo dice", c41?.measuredOn === "Claude Opus 4" && c41.factor < ce.factor, c41);
+    const cx = (await call("count_tokens", { text: TXT, encoding: "claude-estimate", claudeModel: "Claude Opus 3" })).o;
+    check("count_tokens claude-estimate: un modelo sin medir usa el factor general y avisa", cx?.factor === ce.factor && /is not measured: the general factor was used/.test(cx.note ?? ""), cx);
+    check("count_tokens: sin modelo dice de qui\u00E9n es la ventana; la de los Claude actuales es 1.000.000", o2?.contextWindow === 128000 && o2.contextWindowOf === "GPT-4o" && ce.contextWindow === 1000000 && ce.contextWindowOf === ce.measuredOn, [o2, ce]);
+    check("count_tokens: con claudeModel, la ventana de ese modelo (Opus 4.1, 200.000)", c41?.contextWindow === 200000 && c41.contextWindowOf === "Claude Opus 4.1", c41);
+    const cg = (await call("count_tokens", { text: TXT, model: "gpt-6-luna" })).o;
+    check("count_tokens con model: la ventana de GPT-6 Luna, los mismos tokens, y dice que son una estimaci\u00F3n", cg?.contextWindow === 1050000 && cg.tokens === o2.tokens && /estimate/.test(cg.note ?? ""), cg);
+    const ch = (await call("count_tokens", { text: TXT, model: "claude-haiku-4-5-20251001" })).o;
+    check("count_tokens con model: un Claude contado con o200k avisa de usar claude-estimate", ch?.contextWindow === 200000 && /claude-estimate/.test(ch.note ?? ""), ch);
+    check("count_tokens: un modelo que no est\u00E1 en el cat\u00E1logo no se inventa la ventana", cx?.contextWindow === null && cx.contextPercent === null && /not in the catalogue/.test(cx.contextWindowNote ?? ""), cx);
 }
 {
     const POL = `@id("ver-docs")
@@ -1714,12 +1918,17 @@ action view appliesTo { principal: [User], resource: [Doc, Folder] };`;
     check("chem_titration: fosf\u00F3rico \u2192 dos saltos visibles (20 y 40 mL)", fosv?.equivalencePoints?.length === 2 && cerca(fosv.equivalencePoints[0].volumeMl, 20, 0.3) && cerca(fosv.equivalencePoints[1].volumeMl, 40, 0.3), fosv?.equivalencePoints?.map((e: any) => [e.volumeMl, e.pH]));
     const agcl = (await call("chem_solubility", { salt: "AgCl", solidInExcess: true })).o;
     const s0 = 10 ** (-agcl?.pKsp / 2);
-    check("chem_solubility: AgCl en agua con s\u00F3lido \u2192 s = \u221AKsp, como el libro", cerca(agcl?.equilibrium?.dissolvedMolPerL / s0, 1, 0.01) && /pure water/.test(agcl.textbook.method) && agcl.kspSources.length, agcl);
+    check("chem_solubility: AgCl en agua con s\u00F3lido \u2192 s = \u221AKsp + el AgCl(aq), un 3 % m\u00E1s que el libro", cerca(agcl?.equilibrium?.dissolvedMolPerL / s0, 1.028, 0.003) && /pure water/.test(agcl.textbook.method) && agcl.kspSources.length, agcl);
     const prec = (await call("chem_solubility", { salt: "agcl", components: [{ substance: "AgNO3", concentration: 0.01 }, { substance: "NaCl", concentration: 0.01 }] })).o;
     check("chem_solubility: AgNO3 + NaCl 0,01 M \u2192 precipita (s negativa = lo que cae)", prec?.precipitates === true && prec.equilibrium.dissolvedMolPerL < 0, prec);
     const cc = (await call("chem_solubility", { salt: "CaCO3", solidInExcess: true })).o;
     check("chem_solubility: CaCO3 en agua \u2192 el exacto disuelve M\u00C1S que el libro (el carbonato es base) y avisa del vaso cerrado", cc?.equilibrium?.dissolvedMolPerL > cc.textbook.dissolvedMolPerL && cc.assumptions.some((a: string) => /Closed vessel/.test(a)) && cc.constants.some((k: any) => k.substance === "carbonico"), cc);
-    check("qu\u00EDmica: nada en espa\u00F1ol cruza la frontera", !/"(agua|debil-acido|anfotero|tampon|compilacion|cumple|valor|metodo)"/.test(JSON.stringify([ac, fos, val, agcl, cc])), JSON.stringify(fos?.textbook));
+    const nh3 = (await call("chem_solubility", { salt: "AgCl", solidInExcess: true, components: [{ substance: "NH3", concentration: 0.1 }] })).o;
+    check("chem_solubility: AgCl en NH3 0,1 M \u2192 ~4,9e-3 M por el Ag(NH3)2+, con la cita de sus \u03B2", cerca(nh3?.equilibrium?.dissolvedMolPerL, 0.0049, 0.0002) && nh3.equilibrium.complexes.some((c: any) => c.species === "Ag(NH3)2+" && c.concentration > 0.004)
+        && nh3.complexConstants.length === 2 && nh3.complexConstants.every((c: any) => c.sources.length), nh3);
+    const conI = (await call("chem_solubility", { salt: "AgCl", solidInExcess: true, components: [{ substance: "KI", concentration: 0.01 }] })).o;
+    check("chem_solubility: AgCl con KI \u2192 avisa de que tambi\u00E9n precipitar\u00EDa AgI", conI?.alsoPrecipitates?.includes("AgI") && /only the chosen salt/.test(conI.warning), conI);
+    check("qu\u00EDmica: nada en espa\u00F1ol cruza la frontera", !/"(agua|debil-acido|anfotero|tampon|compilacion|cumple|valor|metodo)"/.test(JSON.stringify([ac, fos, val, agcl, cc, nh3, conI])), JSON.stringify(fos?.textbook));
 }
 {
     const cerca = (a: number, b: number, tol: number) => Math.abs(a - b) <= tol;
@@ -1822,6 +2031,9 @@ action view appliesTo { principal: [User], resource: [Doc, Folder] };`;
     const etiqueta = (t: any, l: string) => t.models.find((m: any) => m.label === l);
     check("ml_triage: un empate nombra al de m\u00E1s media (tiesWith) y el veredicto dice que se elige el m\u00E1s sencillo", empates.length >= 1 && empates.every((t: any) => etiqueta(t, t.recommended.tiesWith).mean >= etiqueta(t, t.recommended.model).mean && /they tie, so the simpler model/.test(t.verdict))
         && [t1, t2, t4].filter((t: any) => !t?.recommended?.tiesWith).every((t: any) => !/they tie/.test(t.verdict)), empates.map((t: any) => t.recommended));
+    const porCliente = ["edad,saldo,visitas,baja", ...Array.from({ length: 40 }, (_, c) => Array.from({ length: 10 }, (_, k) => `${30 + ((c * 17) % 40)}.${c % 7},${1000 + ((c * 523) % 900)},${(c * 3 + k * 5) % 9},${(c * 7919) % 13 < 6 ? 1 : 0}`)).flat()].join("\n");
+    const t6 = (await call("ml_triage", { csv: porCliente })).o;
+    check("ml_triage: varias filas del mismo cliente \u2192 valida por grupos y lo avisa", t6?.validation === "by groups" && t6?.warnings?.some((w: any) => w.code === "groups" && w.value === 40), t6);
     const otra = (await call("ml_triage", { csv: filasR.join("\n"), folds: 4 })).o;
     check("ml_triage: determinista con la misma semilla", JSON.stringify(otra?.models) === JSON.stringify(t4?.models));
     const e1 = await call("ml_triage", { csv: csvC, target: "Compra" });
@@ -1893,6 +2105,14 @@ action view appliesTo { principal: [User], resource: [Doc, Folder] };`;
     const x1 = (await call("document_hygiene", { path: xlsx })).o;
     check("document_hygiene: Excel con una hoja MUY oculta con datos (cr\u00EDtico, nombrada), fila oculta con datos y cach\u00E9 de din\u00E1mica", x1?.clean === false && x1.findings[0]?.code === "very-hidden-sheet" && x1.findings[0].sheet === "N\u00F3minas"
         && cod(x1).includes("hidden-rows:high") && cod(x1).some((c: string) => c.startsWith("pivot-cache")), x1);
+    const ajeno = zipA({
+        "xl/workbook.xml": "<x:workbook><x:sheets><x:sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/><x:sheet name=\"Oculta\" sheetId=\"2\" state=\"veryHidden\" r:id=\"rId2\"/></x:sheets></x:workbook>",
+        "xl/_rels/workbook.xml.rels": "<Relationships><Relationship Type=\"w\" Target=\"/xl/worksheets/sheet1.xml\" Id=\"rId1\"/><Relationship Type=\"w\" Target=\"/xl/worksheets/sheet2.xml\" Id=\"rId2\"/></Relationships>",
+        "xl/worksheets/sheet1.xml": "<worksheet><sheetData/></worksheet>",
+        "xl/worksheets/sheet2.xml": "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>31000</v></c></row></sheetData></worksheet>",
+    }, "openpyxl.xlsx");
+    const x2 = (await call("document_hygiene", { path: ajeno })).o;
+    check("document_hygiene: la hoja muy oculta de un .xlsx que no escribi\u00F3 Excel no sale como limpia", x2?.clean === false && x2.findings.some((f: any) => f.code === "very-hidden-sheet" && f.sheet === "Oculta"), x2);
     const limpio = zipA({ "word/document.xml": "<w:document><w:body><w:p><w:r><w:t>Hola</w:t></w:r></w:p></w:body></w:document>" }, "limpio.docx");
     const d2 = (await call("document_hygiene", { path: limpio })).o;
     check("document_hygiene: un Word sin nada \u2192 limpio", d2?.clean === true && d2.findings.length === 0, d2);
@@ -1905,7 +2125,7 @@ action view appliesTo { principal: [User], resource: [Doc, Folder] };`;
     const m1 = (await call("late_payment_interest", { amount: 10000, dueDate: "2026-05-31", until: "2026-07-31" })).o;
     check("late_payment_interest: 61 d\u00EDas en DOS tramos (30 a 10,15 % y 31 a 10,40 %) = 171,75 \u20AC + 40 \u20AC de costes", m1?.daysLate === 61 && m1.stretches.length === 2 && m1.stretches[0].days === 30 && m1.stretches[0].ratePct === 10.15
         && m1.stretches[1].ratePct === 10.4 && m1.interest === 171.75 && m1.collectionCosts === 40 && m1.total === 211.75, m1);
-    const m2 = (await call("late_payment_interest", { amount: 1000, dueDate: "2026-12-01", until: "2027-03-01" })).o;
+    const m2 = (await call("late_payment_interest", { amount: 1000, dueDate: "2027-06-01", until: "2027-08-01" })).o;
     check("late_payment_interest: d\u00EDas despu\u00E9s del \u00FAltimo semestre publicado \u2192 aviso de supuesto", m2?.warnings?.length === 1 && /last known rate/.test(m2.warnings[0]), m2);
     const libro = [
         "N\u00FAmero;Cliente;Fecha;Vencimiento;Fecha de cobro;Total",
@@ -1933,7 +2153,7 @@ action view appliesTo { principal: [User], resource: [Doc, Folder] };`;
     const manifiestoDatos = join(here, "..", "..", "public", "datos", "manifiesto.json");
     if (existsSync(manifiestoDatos)) {
         const actual = JSON.parse(readFileSync(manifiestoDatos, "utf8")).entradas.find((d: any) => d.id === "interes-demora")?.actual;
-        check(`late_payment_interest usa la captura de tipos vigente (${actual}); si cambia, importar la nueva en mcp/src/cobros.mts`, actual === "2026-11-16.json", actual);
+        check(`late_payment_interest usa la captura de tipos vigente (${actual}); si cambia, importar la nueva en mcp/src/cobros.mts`, actual === "2026-12-30.json", actual);
     }
     else
         console.log("\u00B7 late_payment_interest: sin manifiesto de datos (espejo p\u00FAblico), no se compara la captura");

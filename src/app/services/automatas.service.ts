@@ -1,5 +1,6 @@
 import { Injectable } from "@angular/core";
 export const EPS = "\u03B5";
+export const LAMBDA = "\u03BB";
 export const MUERTO = "\u2205";
 export const MAX_ESTADOS = 80;
 export const MAX_REGEX = 60;
@@ -165,7 +166,7 @@ export function leerRegex(texto: string): NodoER | ErrorER {
             i++;
             return e;
         }
-        if (c === "\u03B5") {
+        if (c === EPS || c === LAMBDA) {
             i++;
             return { t: "eps" };
         }
@@ -183,6 +184,11 @@ export function leerRegex(texto: string): NodoER | ErrorER {
     if (i < s.length)
         return s[i] === ")" ? fallo("parentesis") : fallo("caracter");
     return r;
+}
+export function masComoUnion(texto: string): string | null {
+    const s = texto.replace(/\s+/g, "");
+    const r = s.replace(/\+(?=[(\p{L}\p{N}])/gu, "|");
+    return r === s || "error" in leerRegex(s) || "error" in leerRegex(r) ? null : r;
 }
 export interface PasoThompson {
     tipo: "sim" | "eps" | "union" | "estrella";
@@ -479,7 +485,7 @@ export function leerAutomata(texto: string): Automata | ErrorAutomata {
         const p = l.split(/\s+/);
         if (p.length !== 3)
             return { error: "linea", linea: k + 1 };
-        const sim = /^(ε|eps|_)$/i.test(p[1]) ? EPS : p[1];
+        const sim = /^(ε|λ|eps|_)$/i.test(p[1]) ? EPS : p[1];
         if ([...sim].length !== 1)
             return { error: "linea", linea: k + 1 };
         ver(p[0]);

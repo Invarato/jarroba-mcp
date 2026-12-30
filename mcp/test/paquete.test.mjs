@@ -113,6 +113,7 @@ try {
     const avisosTerceros = join(caja, "node_modules", "@jarroba", "mcp", "dist", "THIRD_PARTY_LICENSES.txt");
     const txtAvisos = existsSync(avisosTerceros) ? readFileSync(avisosTerceros, "utf8") : "";
     check("licencias: THIRD_PARTY_LICENSES.txt viaja en el paquete y cita lo empaquetado (mermaid, ajv, rxjs)", ["mermaid ", "ajv ", "rxjs "].every((n) => txtAvisos.includes(`\n${n}`)), txtAvisos.slice(0, 200));
+    check("licencias: \u2026ni el pg_dump vendorizado de la web, que aqu\u00ED no se usa", readFileSync(join(dirname(avisosTerceros), "server.mjs"), "utf8").includes("pg_dump is not bundled"));
     check("licencias: \u2026y no lleva elkjs (EPL-2.0), que no hace falta para parsear", !/\nelkjs /.test(txtAvisos));
     const render = await llamar("diagram_render", { jtd: JSON.stringify({ jtd: 1, nodes: [{ id: "a", text: "A" }], edges: [] }) });
     check("diagram_render instalado avisa de que necesita el repo\u2026", render.isError === true, render.texto.slice(0, 120));

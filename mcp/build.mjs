@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync, readdirSync, rmSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-const EXTERNAS_TODAS = ["@modelcontextprotocol/server", "zod", "oxigraph", "gpt-tokenizer", "web-tree-sitter", "@electric-sql/pglite", "mathjs"];
+const EXTERNAS_TODAS = ["@modelcontextprotocol/server", "zod", "oxigraph", "gpt-tokenizer", "web-tree-sitter", "@electric-sql/pglite", "pglite-pg18", "mathjs"];
 const PAQUETES = [
     {
         nombre: "@jarroba/mcp",
@@ -79,6 +79,11 @@ if (existsSync("../public/datos/manifiesto.json")) {
         }
     }
 }
+if (existsSync("../public/datos/manifiesto.json")) {
+    const actual = JSON.parse(readFileSync("../public/datos/manifiesto.json", "utf8")).entradas.find((e) => e.id === "llm-models")?.actual;
+    if (!readFileSync("src/ventanas-modelos.ts", "utf8").includes(`/llm-models/${actual}'`))
+        console.warn(`⚠ src/ventanas-modelos.ts no usa el catálogo de modelos vigente (${actual}): cámbialo antes de publicar.`);
+}
 const EXTERNOS_DIFERIDOS = DIFERIDOS.map((d) => "./" + d.salida.split("/").pop());
 const COPYLEFT = /\b(A?GPL|LGPL|SSPL|EUPL|CC-BY-SA|EPL|MPL|CDDL)\b/i;
 const ficheroDe = (dir, patron) => readdirSync(dir).find((f) => patron.test(f));
@@ -131,8 +136,17 @@ const sinComentarioJson = { name: "sin-comentario-json", setup(b) {
             return { contents: JSON.stringify(j), loader: "json" };
         });
     } };
+const soloVentanas = { name: "solo-ventanas", setup(b) {
+        b.onLoad({ filter: /llm-models[\\/][^\\/]+\.json$/ }, (args) => {
+            const j = JSON.parse(readFileSync(args.path, "utf8"));
+            return { contents: JSON.stringify({ lastUpdated: j.lastUpdated, models: j.models.map(({ id, name, provider, contextK }) => ({ id, name, provider, contextK })) }), loader: "json" };
+        });
+    } };
+const sinPgDump = { name: "sin-pg-dump", setup(b) {
+        b.onLoad({ filter: /pg-migracion[\\/]pg-dump-pg18\.ts$/ }, () => ({ contents: readFileSync("src/sin-pg-dump.ts", "utf8"), loader: "ts" }));
+    } };
 for (const p of PAQUETES) {
-    const r = await build({ metafile: true, entryPoints: [p.entrada], bundle: true, platform: "node", format: "esm", target: "node20", outfile: p.salida, external: [...p.externas, ...EXTERNOS_DIFERIDOS], plugins: [sinComentarioJson], define: { __VERSION_PAQUETE__: JSON.stringify(JSON.parse(readFileSync(p.manifiesto ?? "package.json", "utf8")).version) }, minifyWhitespace: true, legalComments: "external", preserveSymlinks: true,
+    const r = await build({ metafile: true, entryPoints: [p.entrada], bundle: true, platform: "node", format: "esm", target: "node20", outfile: p.salida, external: [...p.externas, ...EXTERNOS_DIFERIDOS], plugins: [soloVentanas, sinComentarioJson, sinPgDump], define: { __VERSION_PAQUETE__: JSON.stringify(JSON.parse(readFileSync(p.manifiesto ?? "package.json", "utf8")).version) }, minifyWhitespace: true, legalComments: "external", preserveSymlinks: true,
     });
     anotar(dirname(p.salida), r.metafile);
     const src = readFileSync(p.salida, "utf8").replace(/^#!.*\n/, "");
@@ -173,7 +187,7 @@ for (const p of PAQUETES) {
         excedidos.push(`${p.nombre}: ${mb.toFixed(2)} MB > tope ${p.topeMB} MB`);
 }
 for (const d of DIFERIDOS) {
-    const r = await build({ metafile: true, entryPoints: [d.entrada], bundle: true, platform: "node", format: "esm", target: "node20", outfile: d.salida, minify: true, legalComments: "external", alias: d.alias, plugins: [sinComentarioJson, ...(d.plugins ?? [])], external: EXTERNAS_TODAS,
+    const r = await build({ metafile: true, entryPoints: [d.entrada], bundle: true, platform: "node", format: "esm", target: "node20", outfile: d.salida, minify: true, legalComments: "external", alias: d.alias, plugins: [sinComentarioJson, sinPgDump, ...(d.plugins ?? [])], external: EXTERNAS_TODAS,
     });
     anotar(dirname(d.salida), r.metafile);
     const mb = readFileSync(d.salida).length / 1048576;

@@ -47,13 +47,14 @@ export const CICD_CATALOG: Record<CicdNodeKind, CicdNodeMeta> = {
         blurb: "Una etapa del pipeline (build, test, lint\u2026): duraci\u00F3n, paralelismo y flaky.",
         fields: [
             { key: "duration", label: "Duraci\u00F3n (min)", type: "number" },
-            { key: "shards", label: "Paralelismo / shards (matrix)", type: "number", help: "Divide el trabajo en N jobs concurrentes: m\u00E1s r\u00E1pido (wall-clock \u00F7N) pero consume N runners." },
+            { key: "shards", label: "Paralelismo / shards", type: "number", help: "Divide el trabajo en N jobs concurrentes: m\u00E1s r\u00E1pido (wall-clock \u00F7N) pero consume N runners." },
+            { key: "matrix", label: "Combinaciones de la matriz", type: "number", help: "Sistemas \u00D7 versiones: cada combinaci\u00F3n repite el trabajo ENTERO en su propio runner. No acorta la etapa y multiplica los minutos de runner." },
             { key: "cacheable", label: "Cacheable", type: "bool", help: "Con una cach\u00E9 delante, un acierto acelera esta etapa." },
             { key: "flaky", label: "Tests flaky (%)", type: "number", help: "Fallos intermitentes \u2192 reintentos que alargan el lead time y comen 20-30% del compute." },
             { key: "retry", label: "Reintentar los flaky", type: "bool", help: "Re-run autom\u00E1tico: recupera el flaky pero empuja la cola de TODOS los PRs." },
             { key: "steps", label: "Pasos", type: "textarea", help: "Los pasos del job, uno por l\u00EDnea. Al importar un pipeline salen con una duraci\u00F3n ESTIMADA por tipo de paso (el fichero no la trae): ajusta la duraci\u00F3n de la etapa." },
         ],
-        defaults: { duration: 6, shards: 1, cacheable: false, flaky: 0, retry: true, steps: "" },
+        defaults: { duration: 6, shards: 1, matrix: 1, cacheable: false, flaky: 0, retry: true, steps: "" },
     },
     ci_runners: {
         label: "Pool de runners",

@@ -1025,5 +1025,162 @@
       "nota": "Martell y Smith: -38.8 ± 0.2 para el Fe(OH)3 sólido (precipitado amorfo). Para la goethita α-FeOOH dan -41.5 (M.L^3/MOOH) y para la hematites -42.7 (por Fe). Valor muy dependiente del envejecimiento del precipitado; en tablas escolares aparecen valores de 37 a 39.",
       "notaEn": "Martell and Smith: -38.8 ± 0.2 for solid Fe(OH)3 (amorphous precipitate). For goethite α-FeOOH they give -41.5 (M.L^3/MOOH) and for hematite -42.7 (per Fe). The value depends strongly on the aging of the precipitate; school tables show values from 37 to 39."
     }
+  ],
+  "complejos": [
+    {
+      "id": "ag-nh3",
+      "metal": "Ag+",
+      "ligando": {
+        "sistema": "amonio"
+      },
+      "pasos": [
+        {
+          "n": 1,
+          "logBeta": 3.31,
+          "formula": "Ag(NH3){+}"
+        },
+        {
+          "n": 2,
+          "logBeta": 7.22,
+          "formula": "Ag(NH3)2{+}"
+        }
+      ],
+      "fuentes": [
+        {
+          "cita": "Smith, R. M.; Martell, A. E. Critical Stability Constants, Vol. 4: Inorganic Complexes. Plenum Press, Nueva York, 1976; p. 41, Ammonia: log β (MLn/M.L^n, I = 0)",
+          "url": "https://archive.org/details/1976-martell-critical-stability-constants.-volume-4-inorganic-complexes",
+          "verificado": "compilacion"
+        }
+      ],
+      "nota": "Martell y Smith, 25 °C: 3.31 ± 0.06 y 7.22 ± 0.01.",
+      "notaEn": "Martell and Smith, 25 °C: 3.31 ± 0.06 and 7.22 ± 0.01."
+    },
+    {
+      "id": "ag-cn",
+      "metal": "Ag+",
+      "ligando": {
+        "sistema": "cianhidrico"
+      },
+      "pasos": [
+        {
+          "n": 2,
+          "logBeta": 20.48,
+          "formula": "Ag(CN)2{-}"
+        },
+        {
+          "n": 3,
+          "logBeta": 21.4,
+          "formula": "Ag(CN)3{2-}"
+        }
+      ],
+      "fuentes": [
+        {
+          "cita": "Smith, R. M.; Martell, A. E. Critical Stability Constants, Vol. 4: Inorganic Complexes. Plenum Press, Nueva York, 1976; p. 26, Hydrogen cyanide: log β (MLn/M.L^n, I = 0)",
+          "url": "https://archive.org/details/1976-martell-critical-stability-constants.-volume-4-inorganic-complexes",
+          "verificado": "compilacion"
+        }
+      ],
+      "nota": "Martell y Smith, 25 °C: 20.48 y 21.4. No dan β₁, así que no se usa.",
+      "notaEn": "Martell and Smith, 25 °C: 20.48 and 21.4. They give no β₁, so it is not used."
+    },
+    {
+      "id": "ag-cl",
+      "metal": "Ag+",
+      "ligando": {
+        "ion": "Cl-"
+      },
+      "pasos": [
+        {
+          "n": 1,
+          "logBeta": 3.31,
+          "formula": "AgCl"
+        },
+        {
+          "n": 2,
+          "logBeta": 5.25,
+          "formula": "AgCl2{-}"
+        }
+      ],
+      "fuentes": [
+        {
+          "cita": "Smith, R. M.; Martell, A. E. Critical Stability Constants, Vol. 4: Inorganic Complexes. Plenum Press, Nueva York, 1976; p. 107, Chloride ion: log β (MLn/M.L^n, I = 0)",
+          "url": "https://archive.org/details/1976-martell-critical-stability-constants.-volume-4-inorganic-complexes",
+          "verificado": "compilacion"
+        }
+      ],
+      "nota": "Martell y Smith, 25 °C: 3.31 ± 0.00 y 5.25 ± 0.01. AgCl₃²⁻ y AgCl₄³⁻ solo los dan a fuerza iónica 5 (6.4 y 6.1), y no se usan: por encima de ~0.1 M de cloruro, la solubilidad real es algo mayor.",
+      "notaEn": "Martell and Smith, 25 °C: 3.31 ± 0.00 and 5.25 ± 0.01. They give AgCl₃²⁻ and AgCl₄³⁻ only at ionic strength 5 (6.4 and 6.1), so they are not used: above ~0.1 M chloride the real solubility is somewhat higher."
+    },
+    {
+      "id": "ag-br",
+      "metal": "Ag+",
+      "ligando": {
+        "ion": "Br-"
+      },
+      "pasos": [
+        {
+          "n": 1,
+          "logBeta": 4.68,
+          "formula": "AgBr"
+        },
+        {
+          "n": 2,
+          "logBeta": 7.7,
+          "formula": "AgBr2{-}"
+        },
+        {
+          "n": 3,
+          "logBeta": 8.7,
+          "formula": "AgBr3{2-}"
+        },
+        {
+          "n": 4,
+          "logBeta": 9,
+          "formula": "AgBr4{3-}"
+        }
+      ],
+      "fuentes": [
+        {
+          "cita": "Smith, R. M.; Martell, A. E. Critical Stability Constants, Vol. 4: Inorganic Complexes. Plenum Press, Nueva York, 1976; p. 116, Bromide ion: log β (MLn/M.L^n, I = 0)",
+          "url": "https://archive.org/details/1976-martell-critical-stability-constants.-volume-4-inorganic-complexes",
+          "verificado": "compilacion"
+        }
+      ],
+      "nota": "Martell y Smith: 4.68 y 7.7 a 18 °C (el segundo, entre paréntesis: dudoso); 8.7 ± 0.2 y 9.0 a 25 °C.",
+      "notaEn": "Martell and Smith: 4.68 and 7.7 at 18 °C (the second in parentheses: doubtful); 8.7 ± 0.2 and 9.0 at 25 °C."
+    },
+    {
+      "id": "ag-i",
+      "metal": "Ag+",
+      "ligando": {
+        "ion": "I-"
+      },
+      "pasos": [
+        {
+          "n": 1,
+          "logBeta": 6.58,
+          "formula": "AgI"
+        },
+        {
+          "n": 2,
+          "logBeta": 11.7,
+          "formula": "AgI2{-}"
+        },
+        {
+          "n": 3,
+          "logBeta": 13.1,
+          "formula": "AgI3{2-}"
+        }
+      ],
+      "fuentes": [
+        {
+          "cita": "Smith, R. M.; Martell, A. E. Critical Stability Constants, Vol. 4: Inorganic Complexes. Plenum Press, Nueva York, 1976; p. 122, Iodide ion: log β (MLn/M.L^n, I = 0)",
+          "url": "https://archive.org/details/1976-martell-critical-stability-constants.-volume-4-inorganic-complexes",
+          "verificado": "compilacion"
+        }
+      ],
+      "nota": "Martell y Smith, 18 °C: 6.58, 11.7 y 13.1 (los dos últimos, entre paréntesis: dudosos). A 25 °C y fuerza iónica 0 no los dan.",
+      "notaEn": "Martell and Smith, 18 °C: 6.58, 11.7 and 13.1 (the last two in parentheses: doubtful). They give none at 25 °C and ionic strength 0."
+    }
   ]
 }

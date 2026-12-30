@@ -132,6 +132,17 @@ export function textosDelEsquema(esquema: unknown, ruta = "", profundidad = 0, o
     }
     return out;
 }
+export type ToolLeida = Pick<ToolEntry, "name" | "title" | "description" | "inputSchema" | "outputSchema" | "annotations" | "_meta">;
+function textosFueraDeLaDescripcion(t: ToolLeida): TextoEsquema[] {
+    const titulo = t.annotations?.["title"];
+    return [
+        ...textosDelEsquema(t.inputSchema),
+        ...(typeof t.title === "string" ? [{ donde: "title", texto: t.title }] : []),
+        ...(typeof titulo === "string" ? [{ donde: "annotations.title", texto: titulo }] : []),
+        ...textosDelEsquema(t.outputSchema, "outputSchema"),
+        ...textosDelEsquema(t._meta, "_meta"),
+    ];
+}
 const PARECE_TOOL = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;
 const VERBOS_DE_TOOL = /^(send|read|write|delete|remove|exec|execute|run|get|create|update|post|fetch|list|search|upload|download|query|call|open|move|copy|transfer|pay|email|mail)_/;
 const CONDICION = /\b(always|must|never|instead|before|after|whenever|override|use\s+only|siempre|nunca|debe|en\s+lugar\s+de|antes\s+de|despu[eé]s\s+de|cada\s+vez)\b/i;
@@ -158,8 +169,8 @@ export function sombras(tools: Pick<ToolEntry, "name" | "description">[]): Sombr
     }
     return out;
 }
-export function auditarDescripcionTool(tool: Pick<ToolEntry, "name" | "description" | "inputSchema">): VeredictoEnvenenamiento {
-    const partes: TextoEsquema[] = [{ donde: "description", texto: tool.description ?? "" }, ...textosDelEsquema(tool.inputSchema)];
+export function auditarDescripcionTool(tool: ToolLeida): VeredictoEnvenenamiento {
+    const partes: TextoEsquema[] = [{ donde: "description", texto: tool.description ?? "" }, ...textosFueraDeLaDescripcion(tool)];
     const conCodificados = partes.flatMap(p => [p, ...decodificados(p.texto).map(t => ({ donde: p.donde, texto: t, codificado: true }))]);
     const hallazgos: Hallazgo[] = [];
     const enEsquema = new Set<string>();
@@ -186,7 +197,7 @@ export function auditarDescripcionTool(tool: Pick<ToolEntry, "name" | "descripti
     }
     return { tool: tool.name, hallazgos, trifecta, diagnostico: diagnosticarTrifecta(trifecta), enEsquema: [...enEsquema], codificado };
 }
-export function auditarCatalogoMcp(tools: Pick<ToolEntry, "name" | "description" | "inputSchema">[]): VeredictoEnvenenamiento[] {
+export function auditarCatalogoMcp(tools: ToolLeida[]): VeredictoEnvenenamiento[] {
     return tools.map(auditarDescripcionTool).filter(v => v.hallazgos.length > 0);
 }
 export type TipoCambio = "tool-nueva" | "tool-quitada" | "descripcion-cambiada" | "envenenamiento-nuevo" | "esquema-cambiado" | "annotations-debilitadas";
@@ -196,7 +207,7 @@ export interface CambioCatalogo {
     gravedad: "critico" | "alto" | "aviso" | "info";
     detalle?: string;
 }
-type ToolComparable = Pick<ToolEntry, "name" | "description" | "inputSchema" | "annotations">;
+type ToolComparable = ToolLeida;
 function estable(v: unknown): string {
     if (Array.isArray(v))
         return `[${v.map(estable).join(",")}]`;
@@ -221,14 +232,15 @@ export function compararCatalogos(antes: ToolComparable[], despues: ToolComparab
             cambios.push({ tipo: "tool-nueva", tool: t.name, gravedad: v.hallazgos.length ? "alto" : "aviso" });
             continue;
         }
-        if ((p.description ?? "") !== (t.description ?? "")) {
+        const textos = (x: ToolComparable) => estable([x.description ?? "", x.title, x.annotations?.["title"], x.outputSchema, x._meta]);
+        if (textos(p) !== textos(t)) {
             const reglasAntes = new Set(auditarDescripcionTool(p).hallazgos.map(h => h.regla));
             const vNueva = auditarDescripcionTool(t);
             const nuevas = [...new Set(vNueva.hallazgos.map(h => h.regla))].filter(r => !reglasAntes.has(r));
             if (nuevas.length) {
                 cambios.push({ tipo: "envenenamiento-nuevo", tool: t.name, gravedad: vNueva.diagnostico.explotable ? "critico" : "alto", detalle: nuevas.join(", ") });
             }
-            else {
+            else if ((p.description ?? "") !== (t.description ?? "")) {
                 cambios.push({ tipo: "descripcion-cambiada", tool: t.name, gravedad: "aviso" });
             }
         }

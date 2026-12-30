@@ -1,9 +1,11 @@
 import { Injectable } from "@angular/core";
+import { finLiteral, literalMysql, trocear } from "../shared/sql/volcado";
 export type SourceDialect = "postgres" | "mysql" | "sqlite" | "mssql" | "oracle";
 export interface SqlStatement {
     sql: string;
     start: number;
     line: number;
+    convertida?: true;
 }
 export interface DialectChange {
     ruleId: string;
@@ -63,6 +65,7 @@ const MARKERS: Record<Exclude<SourceDialect, "postgres">, {
 };
 const RULES: Record<Exclude<SourceDialect, "postgres">, Rule[]> = {
     mysql: [
+        { id: "mysql-sesion", re: /^(?:\s|\x00\d+\x00)*(?:LOCK\s+TABLES|UNLOCK\s+TABLES|USE|SET\s+(?:NAMES|SQL_MODE|FOREIGN_KEY_CHECKS|UNIQUE_CHECKS|TIME_ZONE|AUTOCOMMIT|@))[\s\S]*$/gi, to: "" },
         { id: "engine", re: /\s*\bENGINE\s*=\s*\w+/gi, to: "" },
         { id: "charset", re: /\s*\b(DEFAULT\s+)?(CHARACTER\s+SET|CHARSET)\s*=?\s*\w+/gi, to: "" },
         { id: "collate", re: /\s*\bCOLLATE\s*=?\s*[\w$]+/gi, to: "" },
@@ -157,25 +160,20 @@ const LOSSY = new Set([
     "index-prefix-length",
     "key-asc",
 ]);
+const nombreSuelto = (n: string) => n.replace(/["`]/g, "").replace(/.*\./, "").toLowerCase();
+const recorta = (t: string) => t.length > 60 ? t.slice(0, 57) + "\u2026" : t;
 @Injectable({ providedIn: "root" })
 export class SqlImportService {
     isLossy(ruleId: string): boolean { return LOSSY.has(ruleId); }
-    split(text: string): SqlStatement[] {
-        const masked = this.blank(text);
-        const out: SqlStatement[] = [];
-        let from = 0;
-        for (let i = 0; i <= masked.length; i++) {
-            if (i < masked.length && masked[i] !== ";")
-                continue;
-            const raw = text.slice(from, i);
-            const lead = raw.length - raw.replace(/^\s+/, "").length;
-            const sql = raw.trim();
-            if (sql && this.blank(sql).trim()) {
-                out.push({ sql, start: from + lead, line: this.lineAt(text, from + lead) });
-            }
-            from = i + 1;
-        }
-        return out;
+    split(text: string, dialect?: SourceDialect): SqlStatement[] {
+        const mysql = dialect ? dialect === "mysql" : !/^\\|\bCOPY\b[^;]*\bSTDIN\b/im.test(text);
+        let pos = 0, line = 1;
+        return trocear(text, mysql).map(s => {
+            for (; pos < s.start; pos++)
+                if (text[pos] === "\n")
+                    line++;
+            return { ...s, line };
+        });
     }
     lineAt(text: string, offset: number): number {
         let n = 1;
@@ -185,6 +183,8 @@ export class SqlImportService {
         return n;
     }
     detect(text: string): DetectResult {
+        if (/^\\(?:un)?restrict\b|^COPY\s[^;]*\bFROM\s+stdin;/im.test(text))
+            return { dialect: "postgres", markers: [] };
         const code = this.blank(text);
         let best: DetectResult = { dialect: "postgres", markers: [] };
         for (const d of Object.keys(MARKERS) as Exclude<SourceDialect, "postgres">[]) {
@@ -199,19 +199,23 @@ export class SqlImportService {
         if (dialect === "postgres")
             return { sql: text, changes: [], dialect };
         const changes: DialectChange[] = [];
-        const stmts = this.split(text);
+        const stmts = this.split(text, dialect);
         if (!stmts.length)
             return { sql: text, changes: [], dialect };
         const pieces: string[] = [];
-        for (const st of stmts) {
+        const alFinal: string[] = [];
+        const mysql = dialect === "mysql" ? this.leerMysql(stmts) : null;
+        for (const [n, st] of stmts.entries()) {
             const { masked, tokens } = this.mask(st.sql);
             let out = masked;
+            if (mysql)
+                out = this.literalesMysql(out, tokens, st.line, mysql.conBooleanos, changes);
             for (const rule of RULES[dialect]) {
                 out = this.applyRule(out, rule, st.line, changes, tokens);
             }
             const restored = this.unmask(out, tokens);
             const { sql, extra } = dialect === "mysql"
-                ? this.restructureMysql(restored, st.line, changes)
+                ? this.restructureMysql(restored, st.line, changes, t => (mysql!.creadaEn.get(t) ?? -1) > n, alFinal)
                 : dialect === "sqlite"
                     ? { sql: this.restructureSqlite(restored, st.line, changes), extra: [] as string[] }
                     : { sql: restored, extra: [] as string[] };
@@ -221,7 +225,45 @@ export class SqlImportService {
             for (const e of extra)
                 pieces.push(e);
         }
+        pieces.push(...alFinal);
         return { sql: pieces.join("\n\n") + "\n", changes, dialect };
+    }
+    private leerMysql(stmts: SqlStatement[]): {
+        creadaEn: Map<string, number>;
+        conBooleanos: Set<string>;
+    } {
+        const creadaEn = new Map<string, number>(), conBooleanos = new Set<string>();
+        stmts.forEach((st, n) => {
+            const codigo = this.blank(st.sql);
+            const m = /^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(]+)/i.exec(codigo);
+            if (!m)
+                return;
+            creadaEn.set(nombreSuelto(m[1]), n);
+            if (/\bTINYINT\s*\(\s*1\s*\)|\bBOOL(EAN)?\b/i.test(codigo))
+                conBooleanos.add(nombreSuelto(m[1]));
+        });
+        return { creadaEn, conBooleanos };
+    }
+    private literalesMysql(masked: string, tokens: string[], line: number, conBooleanos: Set<string>, changes: DialectChange[]): string {
+        const i = tokens.findIndex(t => literalMysql(t) !== t);
+        if (i >= 0) {
+            changes.push({ ruleId: "mysql-escape", line, from: recorta(tokens[i]), to: recorta(literalMysql(tokens[i])) });
+            masked = masked.replace(/\x00(\d+)\x00/g, (todo, k: string) => {
+                const antes = this.countNl(tokens[+k]);
+                tokens[+k] = literalMysql(tokens[+k]);
+                return todo + "\n".repeat(this.countNl(tokens[+k]) - antes);
+            });
+        }
+        const ins = /^(?:\s|\x00\d+\x00)*(?:INSERT|REPLACE)\s+(?:IGNORE\s+)?INTO\s+([^\s(]+)/i.exec(masked);
+        if (!ins || !conBooleanos.has(nombreSuelto(ins[1])))
+            return masked;
+        const v = masked.search(/\bVALUES\b/i);
+        if (v < 0)
+            return masked;
+        const valores = masked.slice(v).replace(/([(,]\s*)([01])(?=\s*[,)])/g, "$1'$2'");
+        if (valores !== masked.slice(v))
+            changes.push({ ruleId: "bool-valores", line, from: "1, 0", to: "'1', '0'" });
+        return masked.slice(0, v) + valores;
     }
     private applyRule(text: string, rule: Rule, baseLine: number, changes: DialectChange[], tokens: string[]): string {
         rule.re.lastIndex = 0;
@@ -377,10 +419,15 @@ export class SqlImportService {
         }
         return sql;
     }
-    private restructureMysql(stmt: string, line: number, changes: DialectChange[]): {
+    private restructureMysql(stmt: string, line: number, changes: DialectChange[], seCreaDespues: (tabla: string) => boolean, alFinal: string[]): {
         sql: string;
         extra: string[];
     } {
+        const lead = /^(?:\s|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/.exec(stmt)![0];
+        if (lead) {
+            const r = this.restructureMysql(stmt.slice(lead.length), line + this.countNl(lead), changes, seCreaDespues, alFinal);
+            return { sql: lead + r.sql, extra: r.extra };
+        }
         const head = /^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[\w.]+)\s*\(/i.exec(stmt);
         if (!head)
             return { sql: stmt, extra: [] };
@@ -406,6 +453,14 @@ export class SqlImportService {
                 continue;
             if (/^(FULLTEXT|SPATIAL)\s+(KEY|INDEX)\b/i.test(t)) {
                 changes.push({ ruleId: "fulltext-dropped", line: ln, from: t, to: "" });
+                touched = true;
+                continue;
+            }
+            const fk = /^(?:CONSTRAINT\s+(?:"[^"]*"|\w+)\s+)?FOREIGN\s+KEY\b[\s\S]*?\bREFERENCES\s+("[^"]+"|[\w.]+)/i.exec(t);
+            if (fk && seCreaDespues(nombreSuelto(fk[1]))) {
+                const to = `ALTER TABLE ${table} ADD ${t};`;
+                changes.push({ ruleId: "fk-al-final", line: ln, from: t, to });
+                alFinal.push(to);
                 touched = true;
                 continue;
             }
@@ -559,47 +614,7 @@ export class SqlImportService {
         const push = (from: number, to: number) => { if (to > from)
             segs.push({ from, to, literal: true }); };
         for (let i = 0; i < text.length;) {
-            const c = text[i], d = text[i + 1];
-            let end = -1;
-            if (c === "'" || c === "\"") {
-                end = i + 1;
-                while (end < text.length) {
-                    if (text[end] === "\\" && c === "'") {
-                        end += 2;
-                        continue;
-                    }
-                    if (text[end] === c) {
-                        if (text[end + 1] === c) {
-                            end += 2;
-                            continue;
-                        }
-                        end++;
-                        break;
-                    }
-                    end++;
-                }
-            }
-            else if (c === "-" && d === "-") {
-                end = text.indexOf("\n", i);
-                if (end < 0)
-                    end = text.length;
-            }
-            else if (c === "#") {
-                end = text.indexOf("\n", i);
-                if (end < 0)
-                    end = text.length;
-            }
-            else if (c === "/" && d === "*") {
-                end = text.indexOf("*/", i + 2);
-                end = end < 0 ? text.length : end + 2;
-            }
-            else if (c === "$") {
-                const tag = /^\$[A-Za-z_]\w*\$|^\$\$/.exec(text.slice(i))?.[0];
-                if (tag) {
-                    const j = text.indexOf(tag, i + tag.length);
-                    end = j < 0 ? text.length : j + tag.length;
-                }
-            }
+            const end = finLiteral(text, i, true);
             if (end < 0) {
                 i++;
                 continue;

@@ -1,6 +1,6 @@
 import { bypassesCsp } from "./csp-bypass";
 export type Gravedad = "critico" | "alto" | "aviso" | "info";
-export type ReglaCabecera = "csp-ausente" | "csp-unsafe-inline" | "csp-unsafe-eval" | "csp-wildcard" | "csp-sin-object-src" | "csp-sin-base-uri" | "csp-sin-frame-ancestors" | "sin-nosniff" | "sin-hsts" | "hsts-corto" | "hsts-preload-invalido" | "sin-frame-options" | "xss-protection-obsoleto" | "sin-referrer-policy" | "cookie-sin-secure" | "cookie-sin-httponly" | "cookie-samesite-none-sin-secure" | "cookie-sin-samesite" | "servidor-expuesto" | "csp-solo-informe" | "csp-lista-hosts" | "csp-host-evitable" | "csp-sin-form-action" | "cors-origen-null" | "cors-comodin-credenciales" | "cookie-prefijo-invalido" | "sin-coop" | "sin-permissions-policy";
+export type ReglaCabecera = "csp-ausente" | "csp-sin-scripts" | "csp-unsafe-inline" | "csp-unsafe-eval" | "csp-wildcard" | "csp-sin-object-src" | "csp-sin-base-uri" | "csp-sin-frame-ancestors" | "sin-nosniff" | "sin-hsts" | "hsts-corto" | "hsts-preload-invalido" | "sin-frame-options" | "xss-protection-obsoleto" | "sin-referrer-policy" | "cookie-sin-secure" | "cookie-sin-httponly" | "cookie-samesite-none-sin-secure" | "cookie-sin-samesite" | "servidor-expuesto" | "csp-solo-informe" | "csp-lista-hosts" | "csp-host-evitable" | "csp-sin-form-action" | "cors-origen-null" | "cors-comodin-credenciales" | "cookie-prefijo-invalido" | "sin-coop" | "sin-permissions-policy";
 export interface HallazgoCabecera {
     regla: ReglaCabecera;
     gravedad: Gravedad;
@@ -74,7 +74,9 @@ function parsearCsp(csp: string): Map<string, string[]> {
         if (!trozos.length)
             continue;
         const [nombre, ...fuentes] = trozos;
-        directivas.set(nombre.toLowerCase(), fuentes);
+        if (directivas.has(nombre.toLowerCase()))
+            continue;
+        directivas.set(nombre.toLowerCase(), fuentes.map(f => (/^'(?!nonce-|sha\d)|^[a-z]+:$/i.test(f) ? f.toLowerCase() : f)));
     }
     return directivas;
 }
@@ -87,16 +89,24 @@ function fuentesEfectivas(directivas: Map<string, string[]>, directiva: string):
 }
 function revisarCsp(csp: string, emitir: (h: HallazgoCabecera) => void): void {
     const directivas = parsearCsp(csp);
-    const script = fuentesEfectivas(directivas, "script-src") ?? [];
-    const evidenciaScript = `${directivas.has("script-src") ? "script-src" : "default-src"} ${script.join(" ")}`.trim();
-    const conNonceOHash = script.some(f => /^'nonce-/.test(f) || /^'sha(256|384|512)-/.test(f));
-    if (script.includes("'unsafe-inline'") && !conNonceOHash) {
-        emitir({ regla: "csp-unsafe-inline", gravedad: "alto", fragmento: evidenciaScript });
+    const regla = fuentesEfectivas(directivas, "script-src");
+    const elem = directivas.get("script-src-elem");
+    if (!regla && !elem)
+        emitir({ regla: "csp-sin-scripts", gravedad: "alto", fragmento: csp.trim().slice(0, 160) });
+    const base = regla ?? [];
+    const script = elem ?? base;
+    const evidenciaScript = `${elem ? "script-src-elem" : directivas.has("script-src") ? "script-src" : "default-src"} ${script.join(" ")}`.trim();
+    const enLinea = (fs: string[]) => fs.includes("'unsafe-inline'") && !fs.some(f => /^'(nonce|sha(256|384|512))-/i.test(f));
+    const attr = directivas.get("script-src-attr");
+    if (enLinea(script) || enLinea(attr ?? base)) {
+        emitir({ regla: "csp-unsafe-inline", gravedad: "alto", fragmento: enLinea(script) || !attr ? evidenciaScript : `script-src-attr ${attr.join(" ")}` });
     }
-    if (script.includes("'unsafe-eval'")) {
-        emitir({ regla: "csp-unsafe-eval", gravedad: "alto", fragmento: evidenciaScript });
+    if (base.includes("'unsafe-eval'")) {
+        emitir({ regla: "csp-unsafe-eval", gravedad: "alto", fragmento: `${directivas.has("script-src") ? "script-src" : "default-src"} ${base.join(" ")}` });
     }
-    if (script.includes("*")) {
+    const dinamico = script.includes("'strict-dynamic'");
+    const abierta = (f: string) => /^(\*|(https?|data|blob):|https?:\/\/\*)$/.test(f);
+    if (!dinamico && script.some(abierta)) {
         emitir({ regla: "csp-wildcard", gravedad: "alto", fragmento: evidenciaScript });
     }
     if (!directivas.has("object-src") && !(directivas.get("default-src") ?? []).includes("'none'")) {
@@ -108,8 +118,8 @@ function revisarCsp(csp: string, emitir: (h: HallazgoCabecera) => void): void {
     if (!directivas.has("frame-ancestors")) {
         emitir({ regla: "csp-sin-frame-ancestors", gravedad: "aviso", fragmento: "" });
     }
-    const hosts = script.filter(f => !f.startsWith("'") && f !== "*");
-    if (hosts.length && !script.includes("'strict-dynamic'")) {
+    const hosts = script.filter(f => !f.startsWith("'") && !abierta(f));
+    if (hosts.length && !dinamico) {
         emitir({ regla: "csp-lista-hosts", gravedad: "aviso", fragmento: evidenciaScript });
     }
     for (const b of bypassesCsp(script).slice(0, 5)) {
@@ -120,7 +130,7 @@ function revisarCsp(csp: string, emitir: (h: HallazgoCabecera) => void): void {
     }
 }
 function revisarHsts(valor: string, emitir: (h: HallazgoCabecera) => void): void {
-    const m = /max-age=(\d+)/i.exec(valor);
+    const m = /max-age\s*=\s*"?(\d+)/i.exec(valor);
     const maxAge = m ? Number(m[1]) : 0;
     const conSubdominios = /includesubdomains/i.test(valor);
     const conPreload = /preload/i.test(valor);
@@ -168,8 +178,9 @@ export function analizarCabeceras(texto: string, httpsOverride?: boolean): Anali
         emitir({ regla: "csp-ausente", gravedad: "alto", fragmento: "" });
     else
         revisarCsp(csp, emitir);
-    if (!cabeceras["x-content-type-options"])
-        emitir({ regla: "sin-nosniff", gravedad: "alto", fragmento: "" });
+    const xcto = cabeceras["x-content-type-options"];
+    if (xcto?.split(",")[0].trim().toLowerCase() !== "nosniff")
+        emitir({ regla: "sin-nosniff", gravedad: "alto", fragmento: xcto ? `X-Content-Type-Options: ${xcto}` : "" });
     if (https) {
         const hsts = cabeceras["strict-transport-security"];
         if (!hsts)
@@ -178,8 +189,9 @@ export function analizarCabeceras(texto: string, httpsOverride?: boolean): Anali
             revisarHsts(hsts, emitir);
     }
     const conFrameAncestors = csp && parsearCsp(csp).has("frame-ancestors");
-    if (!cabeceras["x-frame-options"] && !conFrameAncestors)
-        emitir({ regla: "sin-frame-options", gravedad: "aviso", fragmento: "" });
+    const xfo = cabeceras["x-frame-options"];
+    if (!/^(deny|sameorigin)$/i.test(xfo ?? "") && !conFrameAncestors)
+        emitir({ regla: "sin-frame-options", gravedad: "aviso", fragmento: xfo ? `X-Frame-Options: ${xfo}` : "" });
     const xssProt = cabeceras["x-xss-protection"];
     if (xssProt && xssProt.trim() !== "0")
         emitir({ regla: "xss-protection-obsoleto", gravedad: "info", fragmento: `X-XSS-Protection: ${xssProt}` });

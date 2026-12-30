@@ -16,11 +16,11 @@ function parseVersion(v: string): ParsedVersion | null {
         prerelease: m[4] ? m[4].split(".") : [],
     };
 }
-function coerce(v: string): string | null {
-    const m = v.trim().match(/(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+function leerVersion(v: string): ParsedVersion | null {
+    const m = /^\s*[v=]?\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$/.exec(v);
     if (!m)
         return null;
-    return `${+m[1]}.${+(m[2] ?? 0)}.${+(m[3] ?? 0)}`;
+    return { major: +m[1], minor: +(m[2] ?? 0), patch: +(m[3] ?? 0), prerelease: m[4] ? m[4].split(".") : [] };
 }
 function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
     if (a.major !== b.major)
@@ -55,133 +55,111 @@ function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
     }
     return 0;
 }
-function satisfiesComparator(ver: ParsedVersion, op: string, comp: ParsedVersion): boolean {
-    const c = compareVersions(ver, comp);
+interface Comparador {
+    op: ">=" | "<=" | ">" | "<" | "=";
+    v: ParsedVersion;
+    techo?: boolean;
+}
+const v3 = (major: number, minor = 0, patch = 0, prerelease: string[] = []): ParsedVersion => ({ major, minor, patch, prerelease });
+const techo = (major: number, minor = 0, patch = 0): Comparador => ({ op: "<", v: v3(major, minor, patch, ["0"]), techo: true });
+const NADA: Comparador = techo(0);
+const PARCIAL = "[v=\\s]*(\\d+|[xX*])(?:\\.(\\d+|[xX*])(?:\\.(\\d+|[xX*])(?:-([0-9A-Za-z.-]+))?(?:\\+[0-9A-Za-z.-]+)?)?)?";
+const RE_TROZO = new RegExp(`^(\\^|~>?|>=|<=|>|<|=)?${PARCIAL}$`);
+const RE_GUION = new RegExp(`^${PARCIAL}\\s+-\\s+${PARCIAL}$`);
+interface Parcial {
+    a?: number;
+    b?: number;
+    c?: number;
+    pre: string[];
+}
+function parcial(m: (string | undefined)[]): Parcial {
+    const n = (x: string | undefined) => (x === undefined || /^[xX*]$/.test(x) ? undefined : +x);
+    const a = n(m[0]), b = a === undefined ? undefined : n(m[1]), c = b === undefined ? undefined : n(m[2]);
+    return { a, b, c, pre: c !== undefined && m[3] ? m[3].split(".") : [] };
+}
+function trozo(t: string): Comparador[] | null {
+    if (t === "")
+        return [];
+    const m = RE_TROZO.exec(t);
+    if (!m)
+        return null;
+    const op = m[1] ?? "", { a, b, c, pre } = parcial(m.slice(2));
+    if (b === undefined && m[4] !== undefined && /^\d+$/.test(m[4]))
+        return null;
+    if (a === undefined)
+        return op === ">" || op === "<" ? [NADA] : [];
+    const suelo: Comparador = { op: ">=", v: v3(a, b, c, pre) };
+    const sigue = b === undefined ? techo(a + 1) : techo(a, b + 1);
+    if (op === "^") {
+        if (a > 0 || b === undefined)
+            return [suelo, techo(a + 1)];
+        if (b > 0 || c === undefined)
+            return [suelo, techo(0, b + 1)];
+        return [suelo, techo(0, 0, c + 1)];
+    }
+    if (op.startsWith("~"))
+        return [suelo, sigue];
+    if (c !== undefined)
+        return [{ op: (op || "=") as Comparador["op"], v: v3(a, b, c, pre) }];
     switch (op) {
-        case ">=": return c >= 0;
-        case "<=": return c <= 0;
-        case ">": return c > 0;
-        case "<": return c < 0;
-        case "=":
-        case "==":
-        case "": return c === 0;
-        default: return false;
+        case ">": return [{ op: ">=", v: b === undefined ? v3(a + 1) : v3(a, b + 1) }];
+        case "<=": return [sigue];
+        case "<": return [techo(a, b)];
+        case ">=": return [suelo];
+        default: return [suelo, sigue];
     }
 }
-function satisfiesSingle(ver: ParsedVersion, range: string): boolean {
-    range = range.trim();
-    if (!range || range === "*")
+function tramo(texto: string): Comparador[] | null {
+    const t = texto.trim();
+    const g = RE_GUION.exec(t);
+    if (g) {
+        const lo = parcial(g.slice(1, 5)), hi = parcial(g.slice(5, 9));
+        const out: Comparador[] = [];
+        if (lo.a !== undefined)
+            out.push({ op: ">=", v: v3(lo.a, lo.b, lo.c, lo.pre) });
+        if (hi.a !== undefined)
+            out.push(hi.c !== undefined ? { op: "<=", v: v3(hi.a, hi.b, hi.c, hi.pre) } : hi.b === undefined ? techo(hi.a + 1) : techo(hi.a, hi.b + 1));
+        return out;
+    }
+    const out: Comparador[] = [];
+    for (const p of t.replace(/(\^|~>?|>=|<=|>|<|=)\s+/g, "$1").split(/\s+/)) {
+        const c = trozo(p);
+        if (!c)
+            return null;
+        out.push(...c);
+    }
+    return out;
+}
+function cumple(ver: ParsedVersion, cs: readonly Comparador[]): boolean {
+    for (const { op, v } of cs) {
+        const c = compareVersions(ver, v);
+        if (!(op === ">=" ? c >= 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : op === "<" ? c < 0 : c === 0))
+            return false;
+    }
+    if (!ver.prerelease.length)
         return true;
-    const hyphenM = range.match(/^(.+?)\s+-\s+(.+)$/);
-    if (hyphenM) {
-        const lo = parseVersion(hyphenM[1]);
-        const hi = parseVersion(hyphenM[2]);
-        if (!lo || !hi)
-            return false;
-        return compareVersions(ver, lo) >= 0 && compareVersions(ver, hi) <= 0;
-    }
-    const caretM = range.match(/^\^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+]\S*)?$/);
-    if (caretM) {
-        const major = +caretM[1];
-        const minor = caretM[2] !== undefined ? +caretM[2] : undefined;
-        const patch = caretM[3] !== undefined ? +caretM[3] : undefined;
-        const lo: ParsedVersion = { major, minor: minor ?? 0, patch: patch ?? 0, prerelease: [] };
-        let hi: ParsedVersion;
-        if (major > 0 || minor === undefined)
-            hi = { major: major + 1, minor: 0, patch: 0, prerelease: [] };
-        else if (minor > 0 || patch === undefined)
-            hi = { major: 0, minor: minor + 1, patch: 0, prerelease: [] };
-        else
-            hi = { major: 0, minor: 0, patch: patch + 1, prerelease: [] };
-        return compareVersions(ver, lo) >= 0 && compareVersions(ver, hi) < 0;
-    }
-    const tildeM = range.match(/^~(\d+)\.(\d+)\.(\d+)/);
-    if (tildeM) {
-        const major = +tildeM[1], minor = +tildeM[2], patch = +tildeM[3];
-        const lo: ParsedVersion = { major, minor, patch, prerelease: [] };
-        const hi: ParsedVersion = { major, minor: minor + 1, patch: 0, prerelease: [] };
-        return compareVersions(ver, lo) >= 0 && compareVersions(ver, hi) < 0;
-    }
-    const tildeMinor = range.match(/^~(\d+)\.(\d+)$/);
-    if (tildeMinor) {
-        const major = +tildeMinor[1], minor = +tildeMinor[2];
-        const lo: ParsedVersion = { major, minor, patch: 0, prerelease: [] };
-        const hi: ParsedVersion = { major, minor: minor + 1, patch: 0, prerelease: [] };
-        return compareVersions(ver, lo) >= 0 && compareVersions(ver, hi) < 0;
-    }
-    const tildeMaj = range.match(/^~(\d+)$/);
-    if (tildeMaj) {
-        const major = +tildeMaj[1];
-        const lo: ParsedVersion = { major, minor: 0, patch: 0, prerelease: [] };
-        const hi: ParsedVersion = { major: major + 1, minor: 0, patch: 0, prerelease: [] };
-        return compareVersions(ver, lo) >= 0 && compareVersions(ver, hi) < 0;
-    }
-    const wildcardM = range.match(/^(\d+|\*)\.(\d+|\*)(?:\.(\d+|\*))?$/);
-    if (wildcardM) {
-        const maj = wildcardM[1], min = wildcardM[2], pat = wildcardM[3];
-        if (maj === "*")
-            return true;
-        if (+maj !== ver.major)
-            return false;
-        if (!min || min === "*")
-            return true;
-        if (+min !== ver.minor)
-            return false;
-        if (!pat || pat === "*")
-            return true;
-        return +pat === ver.patch;
-    }
-    const compM = range.match(/^(>=|<=|>|<|=|==)?\s*v?(\d+\.\d+\.\d+(?:-[^\s+]*)?)/);
-    if (compM) {
-        const comp = parseVersion(compM[2]);
-        if (!comp)
-            return false;
-        return satisfiesComparator(ver, compM[1] ?? "", comp);
-    }
-    return false;
+    return cs.some(({ v, techo: puesto }) => !puesto && v.prerelease.length > 0
+        && v.major === ver.major && v.minor === ver.minor && v.patch === ver.patch);
 }
-function satisfiesRange(ver: ParsedVersion, range: string): boolean {
-    const orParts = range.split("||");
-    if (orParts.length > 1) {
-        return orParts.some(part => satisfiesRange(ver, part.trim()));
+function leerRango(range: string): Comparador[][] | null {
+    const out: Comparador[][] = [];
+    for (const t of range.split("||")) {
+        const c = tramo(t);
+        if (!c)
+            return null;
+        out.push(c);
     }
-    const trimmed = range.trim();
-    if (/^\S.*\s+-\s+\S.*$/.test(trimmed))
-        return satisfiesSingle(ver, trimmed);
-    const andParts = trimmed.split(/\s+(?=[>=<!^~]|\d)/);
-    return andParts.every(part => satisfiesSingle(ver, part.trim()));
+    return out;
 }
 @Injectable({ providedIn: "root" })
 export class SemverService {
+    rangoValido(range: string): boolean { return leerRango(range) !== null; }
     check(version: string, range: string): boolean | null {
-        try {
-            const coerced = coerce(version);
-            if (!coerced)
-                return null;
-            const v = parseVersion(coerced);
-            if (!v)
-                return null;
-            return satisfiesRange(v, range.trim());
-        }
-        catch {
-            return null;
-        }
+        const v = leerVersion(version), r = leerRango(range);
+        return v && r ? r.some(cs => cumple(v, cs)) : null;
     }
     satisfies(range: string, versions: string[]): string[] {
-        return versions.filter(v => {
-            try {
-                const coerced = coerce(v);
-                if (!coerced)
-                    return false;
-                const pv = parseVersion(coerced);
-                if (!pv)
-                    return false;
-                return satisfiesRange(pv, range.trim());
-            }
-            catch {
-                return false;
-            }
-        });
+        return versions.filter(v => this.check(v, range) === true);
     }
     parseVersion(v: string): ParsedVersion | null {
         return parseVersion(v);

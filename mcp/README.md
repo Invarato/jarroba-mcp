@@ -272,11 +272,11 @@ files, putting first what runs without anyone approving it; `oauth_audit` checks
 openid-configuration against RFC 9700 (PKCE S256, state, nonce, PAR, redirect URIs, implicit and password
 grants, id_token "none"…); `k8s_network_reach` tells which pods can reach which according to your
 NetworkPolicies (only the pairs that connect, with their ports) and explains why one pair is blocked; `k8s_manifest_check` says whether the cluster will accept
-them — the official schema of your Kubernetes version (1.33–1.37: unknown fields with the one you meant, wrong
+them — the official schema of your Kubernetes version (the five most recent, 1.34–1.38: unknown fields with the one you meant, wrong
 types, removed APIs) and Pod Security Standards per workload and namespace. And `jwt_decode` (in `core`) now also flags what makes a token dangerous to
 accept: alg none, no exp, kid injection, a key carried in the header, and — given your key — algorithm
 confusion and short HMAC secrets. `document_hygiene` checks a .docx or .xlsx before it leaves the organisation: tracked
-changes the "No Markup" view only hides, comments, very hidden sheets, pivot caches that outlive their source, hidden rows
+changes the "No Markup" view only hides, comments, very hidden sheets, hidden text, embedded files (reported, not opened), pivot caches that outlive their source, hidden rows
 with data and author metadata. Static analysis of what you pass: nothing
 is fetched, nothing is run.
 

@@ -1,15 +1,15 @@
-import tablaJson from "../../public/datos/quimica/2026-10-08.json";
+import tablaJson from "../../public/datos/quimica/2026-12-28.json";
 import { phExacto, fracciones, type Disolucion } from "../../src/app/shared/quimica/ph";
 import { aproximacionLibro, type MetodoLibro, type AproximacionLibro } from "../../src/app/shared/quimica/libro";
 import { curva, puntosEquivalencia, elegirIndicador, type Valoracion } from "../../src/app/shared/quimica/valoracion";
-import { precipitacion, ionesDelVaso, solubilidadLibro, type Sal } from "../../src/app/shared/quimica/solubilidad";
+import { precipitacion, ionesDelVaso, otrasQuePrecipitan, solubilidadLibro, type Sal } from "../../src/app/shared/quimica/solubilidad";
 import { ESPECIES_DATOS, especiesDeTabla, salesDeTabla, type TablaConstantes, type FuenteConstante } from "../../src/app/shared/quimica/especies-datos";
 import { ChemistryService, FUERTES, type Componente } from "../../src/app/services/chemistry.service";
 const TABLA = tablaJson as unknown as TablaConstantes;
 const ESPECIES = especiesDeTabla(TABLA);
 const SALES = salesDeTabla(TABLA);
 const svc = new ChemistryService();
-export const TABLA_FICHERO = "2026-10-08.json";
+export const TABLA_FICHERO = "2026-12-28.json";
 type Fallo = {
     error: string;
 };
@@ -188,6 +188,7 @@ export function chemTitration(entrada: {
 const NOTA_SAL: Record<string, string> = {
     ag2cro4: "Chromate is treated as if it were not a base (the table has no pKa for HCrO\u2084\u207B): in acid, the real solubility is higher.",
     caco3: "Closed vessel: the CO\u2082 formed in acid stays dissolved (in an open one it would escape and even more would dissolve).",
+    pbi2: "Without the iodide complexes of lead (PbI\u207A, PbI\u2082, PbI\u2083\u207B\u2026): with a lot of iodide the real solubility is higher.",
     feoh3: "Without the hydrolysis of Fe\u00B3\u207A or its hydroxo complexes: this is the textbook Ksp calculation, not the real solubility of iron.",
 };
 const METODO_SOL: Record<ReturnType<typeof solubilidadLibro>["metodo"], string> = {
@@ -221,17 +222,30 @@ export function chemSolubility(entrada: {
     const { M0, A0 } = ionesDelVaso(d, sal as Sal);
     const A0libro = sal.anion.tipo === "oh" ? (pHvaso > 8 ? 10 ** (pHvaso - 14) : 0) : A0;
     const libro = solubilidadLibro(sal as Sal, M0, A0libro);
+    const usados = (sal.complejos ?? []).filter((c) => c.ligando.tipo === "anion" || comps.some((x) => c.ligando.tipo === "sistema" && x.ref === c.ligando.id));
+    const complejos = [];
+    for (const c of usados) {
+        const t = TABLA.complejos?.find((x) => x.id === c.id);
+        if (!t?.fuentes?.length)
+            return fallo(`The complex "${c.id}" has no citation in the table, so it is not used.`);
+        complejos.push({ species: c.pasos.map((x) => ({ formula: iones(x.formula), logBeta: x.logBeta })), ...(t.notaEn ? { note: t.notaEn } : {}), sources: fuentesEn(t.fuentes) });
+    }
+    const e = p.equilibrio ?? p.vaso;
+    const otras = otrasQuePrecipitan(d, e.pH, e.M, [...SALES.values()].filter((o) => o.id !== sal.id && o.cation === sal.cation));
+    const cianuro = usados.some((c) => c.ligando.tipo === "sistema" && c.ligando.id === "cianhidrico");
     return {
         salt: sal.id,
         formula: sal.formula,
         pKsp: sal.pKs,
         logQ: p.logQ,
         precipitates: p.precipita,
-        equilibrium: p.equilibrio && { pH: p.equilibrio.pH, dissolvedMolPerL: p.equilibrio.s, cation: p.equilibrio.M, anion: p.equilibrio.A, ...(p.equilibrio.s < 0 ? { note: "Negative: that much precipitates from what was in the vessel." } : {}) },
+        equilibrium: p.equilibrio && { pH: p.equilibrio.pH, dissolvedMolPerL: p.equilibrio.s, cation: p.equilibrio.M, anion: p.equilibrio.A, ...(complejos.length ? { complexes: p.equilibrio.complejos?.map((x) => ({ species: iones(x.formula), concentration: x.c })) } : {}), ...(p.equilibrio.s < 0 ? { note: "Negative: that much precipitates from what was in the vessel." } : {}) },
         ...(p.equilibrio ? {} : { note: "Q < Ksp and no solid added: nothing precipitates and nothing more dissolves." }),
         textbook: { method: METODO_SOL[libro.metodo], dissolvedMolPerL: Number.isFinite(libro.s) ? libro.s : null },
+        ...(otras.length ? { alsoPrecipitates: otras.map((o) => o.formula), warning: "Another salt of the same cation would precipitate too; only the chosen salt is calculated." } : {}),
         kspSources: fuentesEn(tablaSal.fuentes),
+        ...(complejos.length ? { complexConstants: complejos } : {}),
         ...fuentes,
-        assumptions: [...SUPUESTOS, "The metal cation does not hydrolyse.", ...(NOTA_SAL[sal.id] ? [NOTA_SAL[sal.id]] : [])],
+        assumptions: [...SUPUESTOS, "The metal cation does not hydrolyse.", complejos.length ? "cation and anion are the FREE ions; only the complexes listed are included." : "No complexes of the cation are included.", ...(cianuro ? ["It does not check whether AgCN precipitates too."] : []), ...(NOTA_SAL[sal.id] ? [NOTA_SAL[sal.id]] : [])],
     };
 }
